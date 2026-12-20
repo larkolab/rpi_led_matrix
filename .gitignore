@@ -1,0 +1,5 @@
+# Build outputs (built on the Pi)
+/fire
+/rainbow-clock
+*.new
+*.o

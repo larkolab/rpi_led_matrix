@@ -1,0 +1,19 @@
+[Unit]
+Description=Rainbow clock on the 64x32 RGB LED matrix
+After=multi-user.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/USER/rainbow-clock
+ExecStart=/home/USER/rainbow-clock/rainbow-clock \
+  --led-rows=32 --led-cols=64 \
+  --led-gpio-mapping=adafruit-hat \
+  --led-slowdown-gpio=4 \
+  --led-brightness=30 \
+  --led-pixel-mapper=Rotate:180 \
+  --led-rgb-sequence=RBG
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
