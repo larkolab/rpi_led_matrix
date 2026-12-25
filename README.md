@@ -94,7 +94,7 @@ cd ~/rainbow-clock && sudo ./fire -t %H:%M -D 8 --led-rows=32 --led-cols=64 \
 
 In the commands below, replace `USER` with your user on the Pi and `<pi-address>` with its IP address or hostname.
 
-2. Copy and run the setup script. It turns on I2C and the RTC overlay, turns off onboard audio, installs `git`, `build-essential`, `i2c-tools` and `util-linux-extra`, then reboots:
+2. Copy and run the setup script. It turns on I2C and the RTC overlay, turns off onboard audio, reserves CPU core 3 for the matrix (`isolcpus=3`, which prevents flashing lines on the panel), installs `git`, `build-essential`, `i2c-tools` and `util-linux-extra`, then reboots:
    ```sh
    scp pi-backup/home/USER/matrix-setup.sh USER@<pi-address>:~
    ssh -t USER@<pi-address> 'sudo bash ~/matrix-setup.sh'
