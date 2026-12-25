@@ -349,7 +349,9 @@ int main(int argc, char *argv[]) {
   };
 
   // --- Wind, gusts, sleigh ------------------------------------------------
-  float wind = 0, wind_target = 0, gust = 0;
+  // A gust builds up over 0.5 s, blows for 2 s, then calms down over ~1 s.
+  float wind = 0, wind_target = 0, gust = 0, gust_peak = 0;
+  int gust_frame = -1;  // frames since the gust started, -1 = calm
   int wind_timer = 0;
   float sleigh_x = 0;
   bool sleigh_on = false;
@@ -358,7 +360,8 @@ int main(int argc, char *argv[]) {
   // Minute change: the snow on the digits blows away, new time fades in.
   auto blow_off = [&]() {
     const float dir = uni(rng) < 0.5f ? -1.0f : 1.0f;
-    gust = 1.2f * dir * std::max(0.3f, wind_strength);
+    gust_peak = 1.8f * dir * std::max(0.4f, wind_strength);
+    gust_frame = 0;
     for (int i = 0; i < W * H; ++i) {
       if (!settled[i] || base[i] != 1) continue;
       blown.push_back({float(i % W), float(i / W), dir * (0.6f + uni(rng) * 1.0f),
@@ -409,8 +412,17 @@ int main(int argc, char *argv[]) {
       wind_timer = int(fps * (4 + uni(rng) * 6));
     }
     wind += (wind_target - wind) * 0.01f;
-    gust *= 0.96f;
+    if (gust_frame >= 0) {
+      const float gt = gust_frame / fps;  // seconds since the gust started
+      float env;
+      if (gt < 0.5f) env = gt / 0.5f;                       // build up
+      else if (gt < 2.5f) env = 1.0f;                        // blow
+      else env = expf(-(gt - 2.5f) * 3.0f);                 // calm down
+      gust = gust_peak * env;
+      if (++gust_frame > fps * 4.5f) { gust_frame = -1; gust = 0; }
+    }
     const float w_now = wind + gust;
+    const bool gusting = fabsf(gust) > 0.5f;
 
     // 3. Fire --------------------------------------------------------------
     for (int x = 0; x < kFireW; ++x) {
@@ -494,7 +506,8 @@ int main(int argc, char *argv[]) {
           if (text.mask()[below]) b = 1;
           else if (tree_mask[below]) b = 2;
           else if (settled[below]) { b = base[below]; depth = settled[below] + 1; }
-          if (b && depth <= kMaxDepth[b]) {
+          // No snow sticks to the digits while the gust blows.
+          if (b && depth <= kMaxDepth[b] && !(b == 1 && gusting)) {
             settled[i] = depth;
             base[i] = b;
           }
@@ -519,7 +532,13 @@ int main(int argc, char *argv[]) {
     }
 
     // Particles: blown snow, steam, sleigh sparkles.
-    for (Bit &b : blown) { b.x += b.vx; b.y += b.vy; b.vy += 0.01f; b.life -= 0.025f; }
+    for (Bit &b : blown) {  // carried along by the gust
+      b.vx += (gust * 1.2f - b.vx) * 0.08f;
+      b.x += b.vx;
+      b.y += b.vy;
+      b.vy += 0.008f;
+      b.life -= 0.012f;
+    }
     for (Bit &b : steam) { b.y += b.vy; b.x += (uni(rng) - 0.5f) * 0.3f; b.life -= 0.06f; }
     for (Bit &b : sparkles) { b.y += 0.04f; b.life -= 0.035f; }
     auto dead = [&](const Bit &b) { return b.life <= 0 || b.x < -1 || b.x > W || b.y > H; };
