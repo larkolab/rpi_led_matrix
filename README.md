@@ -27,6 +27,8 @@ These are needed for every program on this panel:
 | File | What it is |
 |---|---|
 | `fire.cc` | Fire effect, with the burning clock, explosions and colour themes. Runs at boot. |
+| `snow-clock.cc` | Christmas clock: falling snow that settles on the digits, a small fireplace, a twinkling tree, Santa's sleigh on the hour. Not running at boot. |
+| `snow-clock.service` | systemd unit for the snow clock (`/home/USER/` placeholder, as for the others) |
 | `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. Not running now. |
 | `Makefile` | Builds both programs against `../rpi-rgb-led-matrix` |
 | `fire-clock.service` | systemd unit, **installed and enabled** on the Pi |

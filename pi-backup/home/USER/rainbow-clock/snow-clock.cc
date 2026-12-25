@@ -1,0 +1,653 @@
+// Christmas snow clock for a 64x32 RGB matrix (hzeller/rpi-rgb-led-matrix).
+//
+// A night scene: snow falls in three depth layers and sways in the wind,
+// piles up on the digits and on a snowbank that slowly grows, while a small
+// log fire burns in the bottom-left corner (warming the snow around it and
+// melting the flakes that fall into it) and a little Christmas tree twinkles
+// in the bottom-right corner.
+//
+// At each minute change a gust of wind blows the snow off the digits before
+// the new time appears. On the hour, Santa's sleigh crosses the sky.
+//
+// Usage: ./snow-clock [-t fmt] [-F font.bdf] [-C r,g,b] [-y top] [-n density]
+//                     [-w wind] [-f fps] [-D seconds] [--led-... options]
+
+#include "led-matrix.h"
+#include "graphics.h"
+
+#include <getopt.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <random>
+#include <vector>
+
+using namespace rgb_matrix;
+
+static volatile bool interrupted = false;
+static void InterruptHandler(int) { interrupted = true; }
+
+// ---------------------------------------------------------------------------
+// Small helpers
+
+struct Px { float r, g, b; };
+
+// Float frame buffer, so layers can be blended before going to the panel.
+class Frame {
+ public:
+  Frame(int w, int h) : w_(w), h_(h), p_(w * h) {}
+  bool In(int x, int y) const { return x >= 0 && x < w_ && y >= 0 && y < h_; }
+  void Set(int x, int y, Px c) { if (In(x, y)) p_[y * w_ + x] = c; }
+  void Add(int x, int y, Px c, float k = 1.0f) {
+    if (!In(x, y)) return;
+    Px &d = p_[y * w_ + x];
+    d.r += c.r * k; d.g += c.g * k; d.b += c.b * k;
+  }
+  void Mix(int x, int y, Px c, float a) {  // alpha blend
+    if (!In(x, y)) return;
+    Px &d = p_[y * w_ + x];
+    d.r += (c.r - d.r) * a; d.g += (c.g - d.g) * a; d.b += (c.b - d.b) * a;
+  }
+  void Lighten(int x, int y, Px c) {  // per-channel max
+    if (!In(x, y)) return;
+    Px &d = p_[y * w_ + x];
+    d.r = std::max(d.r, c.r); d.g = std::max(d.g, c.g); d.b = std::max(d.b, c.b);
+  }
+  void Show(FrameCanvas *canvas) const {
+    for (int y = 0; y < h_; ++y)
+      for (int x = 0; x < w_; ++x) {
+        const Px &c = p_[y * w_ + x];
+        canvas->SetPixel(x, y, std::clamp(c.r, 0.0f, 255.0f),
+                         std::clamp(c.g, 0.0f, 255.0f),
+                         std::clamp(c.b, 0.0f, 255.0f));
+      }
+  }
+
+ private:
+  int w_, h_;
+  std::vector<Px> p_;
+};
+
+// Canvas that records which pixels a text draw touched.
+class MaskCanvas : public Canvas {
+ public:
+  MaskCanvas(int w, int h) : w_(w), h_(h), mask_(w * h, 0) {}
+  int width() const override { return w_; }
+  int height() const override { return h_; }
+  void SetPixel(int x, int y, uint8_t, uint8_t, uint8_t) override {
+    if (x >= 0 && x < w_ && y >= 0 && y < h_) mask_[y * w_ + x] = 1;
+  }
+  void Clear() override { std::fill(mask_.begin(), mask_.end(), 0); }
+  void Fill(uint8_t, uint8_t, uint8_t) override {
+    std::fill(mask_.begin(), mask_.end(), 1);
+  }
+  const std::vector<uint8_t> &mask() const { return mask_; }
+
+ private:
+  int w_, h_;
+  std::vector<uint8_t> mask_;
+};
+
+static int TextWidth(const Font &font, const char *text) {
+  int w = 0;
+  for (const char *p = text; *p; ++p) w += font.CharacterWidth(*p);
+  return w;
+}
+
+// Heat 0..1 -> fire colour (same ramp as the fire clock).
+static Px FireColor(float t) {
+  static const float pos[5] = {0.0f, 0.2f, 0.45f, 0.75f, 1.0f};
+  static const float col[5][3] = {{0, 0, 0}, {0.55f, 0, 0.02f}, {1, 0.18f, 0},
+                                  {1, 0.85f, 0}, {1, 1, 0.65f}};
+  t = std::clamp(t, 0.0f, 1.0f);
+  int s = 0;
+  while (s < 3 && t > pos[s + 1]) ++s;
+  float k = (t - pos[s]) / (pos[s + 1] - pos[s]);
+  if (s == 0) k *= k;
+  return {255 * (col[s][0] + (col[s + 1][0] - col[s][0]) * k),
+          255 * (col[s][1] + (col[s + 1][1] - col[s][1]) * k),
+          255 * (col[s][2] + (col[s + 1][2] - col[s][2]) * k)};
+}
+
+// ---------------------------------------------------------------------------
+// Pixel art
+
+// Christmas tree, bottom-right corner. '*' star, '^' branches, '#' trunk.
+static const char *kTree[] = {
+  "     *     ",
+  "     ^     ",
+  "    ^^^    ",
+  "   ^^^^^   ",
+  "    ^^^    ",
+  "   ^^^^^   ",
+  "  ^^^^^^^  ",
+  "   ^^^^^   ",
+  "  ^^^^^^^  ",
+  " ^^^^^^^^^ ",
+  "^^^^^^^^^^^",
+  "     #     ",
+};
+static const int kTreeW = 11, kTreeH = 12;
+
+// Santa's sleigh flying left. A antlers, B reindeer, N red nose, ~ reins,
+// h hat, W white trim, S Santa, R sleigh, G gold runners.
+static const char *kSleigh[] = {
+  "A.A.....A.A............",
+  ".A.......A........hW...",
+  "NBBB....BBB.......SSS..",
+  "..BBBB~~~~BBBB~~RRRRRRR",
+  "..B..B....B..B...RRRRR.",
+  "................GGGGGGG",
+};
+static const int kSleighW = 23, kSleighH = 6;
+
+static Px SleighColor(char c) {
+  switch (c) {
+    case 'A': return {150, 95, 40};
+    case 'B': return {120, 65, 25};
+    case 'N': return {255, 20, 0};
+    case '~': return {110, 110, 110};
+    case 'h': return {230, 0, 0};
+    case 'W': return {240, 240, 240};
+    case 'S': return {210, 0, 0};
+    case 'R': return {190, 10, 10};
+    case 'G': return {235, 175, 0};
+    default:  return {0, 0, 0};
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+struct Flake { float x, y, vy, phase; int layer; };   // layer 0 far .. 2 near
+struct Bit { float x, y, vx, vy, life; };              // blown snow, steam, sparkles
+
+static void Usage(const char *prog) {
+  fprintf(stderr,
+          "usage: %s [options]\n"
+          "  -t <fmt>        time format, strftime (default %%H:%%M)\n"
+          "  -F <font.bdf>   clock font (default ../rpi-rgb-led-matrix/fonts/9x18B.bdf)\n"
+          "  -C <r,g,b>      clock colour (default 190,220,255, icy white)\n"
+          "  -y <row>        clock top row (default 1)\n"
+          "  -n <density>    amount of snow, 0.2..3 (default 1)\n"
+          "  -w <wind>       wind strength 0..2 (default 1)\n"
+          "  -f <fps>        frames per second (default 30)\n"
+          "  -D <seconds>    demo: gust + sleigh every N seconds (default off)\n",
+          prog);
+  rgb_matrix::PrintMatrixFlags(stderr);
+}
+
+int main(int argc, char *argv[]) {
+  RGBMatrix::Options matrix_options;
+  RuntimeOptions runtime_opt;
+  if (!ParseOptionsFromFlags(&argc, &argv, &matrix_options, &runtime_opt)) {
+    Usage(argv[0]);
+    return 1;
+  }
+
+  const char *time_fmt = "%H:%M";
+  const char *font_file = "../rpi-rgb-led-matrix/fonts/9x18B.bdf";
+  Px clock_col = {190, 220, 255};
+  int clock_top = 1;
+  float density = 1.0f, wind_strength = 1.0f, fps = 30;
+  int demo_secs = 0;
+  int opt;
+  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:h")) != -1) {
+    switch (opt) {
+      case 't': time_fmt = optarg; break;
+      case 'F': font_file = optarg; break;
+      case 'C': {
+        int r, g, b;
+        if (sscanf(optarg, "%d,%d,%d", &r, &g, &b) != 3) {
+          fprintf(stderr, "-C expects r,g,b\n");
+          return 1;
+        }
+        clock_col = {float(r), float(g), float(b)};
+        break;
+      }
+      case 'y': clock_top = atoi(optarg); break;
+      case 'n': density = atof(optarg); break;
+      case 'w': wind_strength = atof(optarg); break;
+      case 'f': fps = atof(optarg); break;
+      case 'D': demo_secs = atoi(optarg); break;
+      default: Usage(argv[0]); return 1;
+    }
+  }
+  density = std::clamp(density, 0.2f, 3.0f);
+  wind_strength = std::clamp(wind_strength, 0.0f, 2.0f);
+  fps = std::clamp(fps, 5.0f, 120.0f);
+
+  Font font;
+  if (!font.LoadFont(font_file)) {
+    fprintf(stderr, "Couldn't load font '%s'\n", font_file);
+    return 1;
+  }
+
+  RGBMatrix *matrix = RGBMatrix::CreateFromOptions(matrix_options, runtime_opt);
+  if (matrix == nullptr) return 1;
+  signal(SIGTERM, InterruptHandler);
+  signal(SIGINT, InterruptHandler);
+
+  const int W = matrix->width(), H = matrix->height();
+  std::mt19937 rng(time(nullptr));
+  std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+  auto wrapx = [W](int x) { return ((x % W) + W) % W; };
+
+  // --- Scene layout -------------------------------------------------------
+  // Fire: bottom-left. Logs on rows H-3..H-2, hearth stones on row H-1,
+  // flames above the logs.
+  const int kFireW = 12, kFireH = 13;
+  const int fire_top = H - 3 - kFireH;   // first flame row
+  const float fire_cx = 6, fire_cy = H - 6;
+  // Tree: bottom-right, trunk on row H-2.
+  const int tree_x0 = W - kTreeW, tree_y0 = H - 1 - kTreeH;
+
+  std::vector<uint8_t> tree_mask(W * H, 0);
+  struct Light { int x, y; Px col; float phase, speed; };
+  std::vector<Light> lights;
+  const Px kLightCols[] = {{255, 0, 0}, {255, 160, 0}, {0, 90, 255}, {255, 0, 170},
+                           {255, 255, 255}};
+  for (int ty = 0; ty < kTreeH; ++ty)
+    for (int tx = 0; tx < kTreeW; ++tx) {
+      const char c = kTree[ty][tx];
+      if (c == ' ') continue;
+      const int x = tree_x0 + tx, y = tree_y0 + ty;
+      if (x < 0 || x >= W || y < 0 || y >= H) continue;
+      tree_mask[y * W + x] = 1;
+      if (c == '^' && ty >= 2 && (tx + 2 * ty) % 4 == 0)
+        lights.push_back({x, y, kLightCols[lights.size() % 5], uni(rng) * 6.3f,
+                          1.5f + uni(rng) * 2.0f});
+    }
+
+  // Stars in the upper sky.
+  struct Star { int x, y; float phase, speed; };
+  std::vector<Star> stars;
+  for (int i = 0; i < 14; ++i)
+    stars.push_back({int(uni(rng) * W), int(uni(rng) * (H / 2 - 2)),
+                     uni(rng) * 6.3f, 0.8f + uni(rng) * 2.0f});
+
+  // --- Clock --------------------------------------------------------------
+  MaskCanvas text(W, H);
+  auto render_text = [&](const char *str) {
+    text.Clear();
+    const Color unused(255, 255, 255);
+    DrawText(&text, font, (W - TextWidth(font, str)) / 2,
+             clock_top + font.baseline(), unused, nullptr, str);
+  };
+  char clock_str[64] = "", shown_str[64] = "";
+  float appear = 1.0f;
+
+  // --- Snow ---------------------------------------------------------------
+  // settled[i]: depth of snow resting at pixel i (0 = none). base[i]: what
+  // the pile sits on, 1 = digits, 2 = tree.
+  std::vector<uint8_t> settled(W * H, 0), base(W * H, 0);
+  const uint8_t kMaxDepth[3] = {0, 2, 1};  // digits: 2 deep, tree: 1
+  std::vector<float> ground(W, 1.0f);       // snowbank height per column
+  for (int x = 0; x < kFireW; ++x) ground[x] = 0;  // hearth: no snow
+  auto ground_h = [&](int x) { return int(ground[x] + 0.5f); };
+
+  auto solid = [&](int x, int y) -> bool {
+    if (y >= H) return true;
+    if (y < 0) return false;
+    x = wrapx(x);
+    if (y >= H - ground_h(x)) return true;
+    const int i = y * W + x;
+    return text.mask()[i] || tree_mask[i] || settled[i];
+  };
+
+  std::vector<Flake> flakes;
+  const float kSpeedLo[3] = {0.05f, 0.11f, 0.19f}, kSpeedHi[3] = {0.09f, 0.17f, 0.30f};
+  const int kCount[3] = {int(30 * density), int(20 * density), int(14 * density)};
+  auto spawn = [&](Flake &f, int layer, bool anywhere) {
+    f.layer = layer;
+    f.x = uni(rng) * W;
+    f.y = anywhere ? uni(rng) * H : -uni(rng) * 4;
+    f.vy = kSpeedLo[layer] + uni(rng) * (kSpeedHi[layer] - kSpeedLo[layer]);
+    f.phase = uni(rng) * 6.3f;
+  };
+  for (int layer = 0; layer < 3; ++layer)
+    for (int i = 0; i < kCount[layer]; ++i) {
+      Flake f;
+      spawn(f, layer, true);
+      flakes.push_back(f);
+    }
+
+  std::vector<Bit> blown, steam, sparkles;
+
+  // --- Fire simulation (as in the fire clock, smaller) ---------------------
+  std::vector<float> fheat(kFireW * (kFireH + 2), 0.0f), fnext(kFireW * kFireH);
+  const int CH = kFireH * 4;
+  std::vector<float> fcool(kFireW * CH);
+  for (float &v : fcool) v = uni(rng);
+  {
+    std::vector<float> tmp(fcool.size());
+    for (int pass = 0; pass < 3; ++pass) {
+      for (int y = 0; y < CH; ++y)
+        for (int x = 0; x < kFireW; ++x) {
+          float s = 0;
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+              s += fcool[((y + dy + CH) % CH) * kFireW + (x + dx + kFireW) % kFireW];
+          tmp[y * kFireW + x] = s / 9.0f;
+        }
+      fcool.swap(tmp);
+    }
+    auto [mn, mx] = std::minmax_element(fcool.begin(), fcool.end());
+    const float lo = *mn, span = std::max(1e-6f, *mx - lo);
+    for (float &v : fcool) v = (v - lo) / span;
+  }
+  int fscroll = 0;
+  float fire_flicker = 1.0f;
+  auto fire_heat_at = [&](int x, int y) -> float {
+    if (x < 0 || x >= kFireW || y < fire_top || y >= fire_top + kFireH) return 0;
+    return fheat[(y - fire_top) * kFireW + x];
+  };
+
+  // --- Wind, gusts, sleigh ------------------------------------------------
+  float wind = 0, wind_target = 0, gust = 0;
+  int wind_timer = 0;
+  float sleigh_x = 0;
+  bool sleigh_on = false;
+  time_t last_demo = time(nullptr);
+
+  // Minute change: the snow on the digits blows away, new time fades in.
+  auto blow_off = [&]() {
+    const float dir = uni(rng) < 0.5f ? -1.0f : 1.0f;
+    gust = 1.2f * dir * std::max(0.3f, wind_strength);
+    for (int i = 0; i < W * H; ++i) {
+      if (!settled[i] || base[i] != 1) continue;
+      blown.push_back({float(i % W), float(i / W), dir * (0.6f + uni(rng) * 1.0f),
+                       -0.25f + uni(rng) * 0.3f, 1.0f});
+      settled[i] = 0;
+      base[i] = 0;
+    }
+    appear = 0.15f;
+  };
+
+  Frame frame(W, H);
+  FrameCanvas *offscreen = matrix->CreateFrameCanvas();
+  const useconds_t frame_us = static_cast<useconds_t>(1e6f / fps);
+  float t = 0;
+
+  while (!interrupted) {
+    t += 1.0f / fps;
+
+    // 1. Clock ------------------------------------------------------------
+    {
+      time_t now = time(nullptr);
+      struct tm tm;
+      localtime_r(&now, &tm);
+      strftime(clock_str, sizeof(clock_str), time_fmt, &tm);
+      const bool first = shown_str[0] == '\0';
+      if (strcmp(clock_str, shown_str) != 0) {
+        strcpy(shown_str, clock_str);
+        if (!first) {
+          blow_off();
+          if (tm.tm_min == 0 && !sleigh_on) { sleigh_on = true; sleigh_x = W; }
+        }
+        render_text(clock_str);
+        // Snow left resting on pixels that are no longer digits falls away.
+        for (int i = 0; i < W * H; ++i)
+          if (settled[i] && base[i] == 1) { settled[i] = 0; base[i] = 0; }
+      } else if (demo_secs > 0 && now - last_demo >= demo_secs) {
+        last_demo = now;
+        blow_off();
+        if (!sleigh_on) { sleigh_on = true; sleigh_x = W; }
+      }
+      appear = std::min(1.0f, appear + 1.0f / (0.6f * fps));
+    }
+
+    // 2. Wind: drifts toward a new random target every few seconds; gusts
+    //    decay back to calm.
+    if (--wind_timer <= 0) {
+      wind_target = (uni(rng) - 0.5f) * 0.3f * wind_strength;
+      wind_timer = int(fps * (4 + uni(rng) * 6));
+    }
+    wind += (wind_target - wind) * 0.01f;
+    gust *= 0.96f;
+    const float w_now = wind + gust;
+
+    // 3. Fire --------------------------------------------------------------
+    for (int x = 0; x < kFireW; ++x) {
+      float e = 0;
+      if (x >= 2 && x <= 9) e = (0.65f + 0.35f * uni(rng)) * ((x == 2 || x == 9) ? 0.7f : 1.0f);
+      fheat[kFireH * kFireW + x] = fheat[(kFireH + 1) * kFireW + x] = e;
+    }
+    for (int y = 0; y < kFireH; ++y) {
+      const float *r1 = &fheat[(y + 1) * kFireW];
+      const float *r2 = &fheat[(y + 2) * kFireW];
+      const float *cr = &fcool[((y + fscroll) % CH) * kFireW];
+      for (int x = 0; x < kFireW; ++x) {
+        const int xl = std::max(0, x - 1), xr = std::min(kFireW - 1, x + 1);
+        const float avg = (r1[xl] + r1[x] + r1[xr] + r2[x]) * 0.25f;
+        fnext[y * kFireW + x] = std::max(0.0f, avg - cr[x] * 0.17f);
+      }
+    }
+    std::copy(fnext.begin(), fnext.end(), fheat.begin());
+    fscroll = (fscroll + 1) % CH;
+    fire_flicker += ((0.75f + 0.25f * uni(rng)) - fire_flicker) * 0.3f;
+    auto warmth = [&](int x, int y) {
+      const float d = hypotf(x - fire_cx, (y - fire_cy) * 1.2f);
+      const float w = std::max(0.0f, 1.0f - d / 20.0f);
+      return w * w * fire_flicker;
+    };
+
+    // 4. Snow ---------------------------------------------------------------
+    for (Flake &f : flakes) {
+      const float wind_k = 0.25f + 0.375f * f.layer;  // far flakes move less
+      float nx = f.x + sinf(t * 1.3f + f.phase) * 0.04f * (f.layer + 1) + w_now * wind_k;
+      const float ny = f.y + f.vy;
+      if (nx < 0) nx += W;
+      if (nx >= W) nx -= W;
+
+      if (f.layer == 0) {  // far layer: behind everything, never settles
+        f.x = nx;
+        f.y = ny;
+        if (f.y >= H - ground_h(wrapx(int(f.x)))) spawn(f, 0, false);
+        continue;
+      }
+
+      const int cy = int(floorf(f.y));
+      int ix = wrapx(int(floorf(nx)));
+      if (cy >= 0 && solid(ix, cy)) {  // drifted sideways into something
+        nx = f.x;
+        ix = wrapx(int(floorf(nx)));
+      }
+      const int ty = int(floorf(ny));
+
+      // Flakes that reach the fire melt with a puff of steam.
+      if (ix < kFireW && ty >= fire_top &&
+          (ty >= H - 3 || fire_heat_at(ix, ty) > 0.12f)) {
+        steam.push_back({nx, ny, 0, -0.25f, 1.0f});
+        spawn(f, f.layer, false);
+        continue;
+      }
+
+      if (ty > cy && ty >= 0 && solid(ix, ty)) {
+        if (ty >= H - ground_h(ix)) {  // landed on the snowbank
+          ground[ix] = std::min(7.0f, ground[ix] + 0.12f);
+          spawn(f, f.layer, false);
+          continue;
+        }
+        // Landed on the digits, the tree or a pile: slide off sideways if
+        // there's room, like sand, otherwise settle here.
+        const int d = uni(rng) < 0.5f ? -1 : 1;
+        bool slid = false;
+        for (int dd : {d, -d}) {
+          const int sx = wrapx(ix + dd);
+          if (!solid(sx, ty) && (cy < 0 || !solid(sx, cy))) {
+            f.x = sx + 0.5f;
+            f.y = ny;
+            slid = true;
+            break;
+          }
+        }
+        if (slid) continue;
+        if (cy >= 0) {
+          const int i = cy * W + ix, below = ty * W + ix;
+          uint8_t b = 0, depth = 1;
+          if (text.mask()[below]) b = 1;
+          else if (tree_mask[below]) b = 2;
+          else if (settled[below]) { b = base[below]; depth = settled[below] + 1; }
+          if (b && depth <= kMaxDepth[b]) {
+            settled[i] = depth;
+            base[i] = b;
+          }
+        }
+        spawn(f, f.layer, false);
+        continue;
+      }
+      f.x = nx;
+      f.y = ny;
+      if (f.y >= H) spawn(f, f.layer, false);
+    }
+
+    // Snowbank: smooth steep steps, melt slowly (faster near the fire).
+    for (int x = kFireW; x < W; ++x) {
+      for (int nb : {x - 1, x + 1}) {
+        if (nb < kFireW || nb >= W) continue;
+        if (ground[x] - ground[nb] > 1.5f) { ground[x] -= 0.1f; ground[nb] += 0.1f; }
+      }
+      const float near_fire = std::max(0.0f, 1.0f - (x - kFireW) / 6.0f);
+      ground[x] -= 0.00025f * ground[x] * (1.0f + 6.0f * near_fire);
+      ground[x] = std::max(ground[x], near_fire > 0.5f ? 0.0f : 1.0f);
+    }
+
+    // Particles: blown snow, steam, sleigh sparkles.
+    for (Bit &b : blown) { b.x += b.vx; b.y += b.vy; b.vy += 0.01f; b.life -= 0.025f; }
+    for (Bit &b : steam) { b.y += b.vy; b.x += (uni(rng) - 0.5f) * 0.3f; b.life -= 0.06f; }
+    for (Bit &b : sparkles) { b.y += 0.04f; b.life -= 0.035f; }
+    auto dead = [&](const Bit &b) { return b.life <= 0 || b.x < -1 || b.x > W || b.y > H; };
+    blown.erase(std::remove_if(blown.begin(), blown.end(), dead), blown.end());
+    steam.erase(std::remove_if(steam.begin(), steam.end(), dead), steam.end());
+    sparkles.erase(std::remove_if(sparkles.begin(), sparkles.end(), dead), sparkles.end());
+
+    if (sleigh_on) {
+      sleigh_x -= 0.45f;
+      if (uni(rng) < 0.8f)
+        sparkles.push_back({sleigh_x + kSleighW - 1 + uni(rng) * 3,
+                            2.0f + 3 + (uni(rng) - 0.5f) * 3, 0, 0, 1.0f});
+      if (sleigh_x < -kSleighW - 4) sleigh_on = false;
+    }
+
+    // 5. Render ---------------------------------------------------------------
+    // Night sky with a warm halo around the fire.
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) {
+        const float k = float(y) / H;
+        const float w = warmth(x, y);
+        frame.Set(x, y, {0 + 70 * w, 3 + 4 * k + 22 * w, 12 + 16 * k});
+      }
+    for (const Star &s : stars) {
+      if (text.mask()[s.y * W + s.x]) continue;
+      const float b = 25 + 75 * (0.5f + 0.5f * sinf(t * s.speed + s.phase));
+      frame.Lighten(s.x, s.y, {b, b, b + 15});
+    }
+    // Far snow behind the clock.
+    for (const Flake &f : flakes)
+      if (f.layer == 0) frame.Lighten(int(f.x), int(f.y), {55, 60, 85});
+    // Clock.
+    for (int i = 0; i < W * H; ++i)
+      if (text.mask()[i])
+        frame.Set(i % W, i / W,
+                  {clock_col.r * appear, clock_col.g * appear, clock_col.b * appear});
+    // Tree, its lights and star.
+    for (int ty = 0; ty < kTreeH; ++ty)
+      for (int tx = 0; tx < kTreeW; ++tx) {
+        const char c = kTree[ty][tx];
+        const int x = tree_x0 + tx, y = tree_y0 + ty;
+        if (c == '^') frame.Set(x, y, {0, float(60 + 25 * ((tx + ty) % 2)), 12});
+        else if (c == '#') frame.Set(x, y, {90, 45, 15});
+        else if (c == '*') {
+          const float b = 0.75f + 0.25f * sinf(t * 3.0f);
+          frame.Set(x, y, {255 * b, 210 * b, 40 * b});
+        }
+      }
+    for (const Light &l : lights) {
+      const float s = sinf(t * l.speed + l.phase);
+      const float b = s > 0.2f ? 1.0f : 0.15f;
+      frame.Set(l.x, l.y, {l.col.r * b, l.col.g * b, l.col.b * b});
+    }
+    // Snow resting on the digits and on the tree, warmed by the fire light.
+    for (int i = 0; i < W * H; ++i)
+      if (settled[i]) {
+        const int x = i % W, y = i / W;
+        frame.Set(x, y, {225, 232, 250});
+        frame.Add(x, y, {255, 120, 30}, 0.5f * warmth(x, y));
+      }
+    // Near snow.
+    for (const Flake &f : flakes) {
+      if (f.layer == 0) continue;
+      const Px c = f.layer == 2 ? Px{235, 240, 255} : Px{140, 150, 185};
+      const int x = int(f.x), y = int(f.y);
+      frame.Lighten(x, y, c);
+      frame.Add(x, y, {255, 120, 30}, 0.4f * warmth(x, y));
+    }
+    // Snowbank.
+    for (int x = kFireW; x < W; ++x) {
+      const int gh = ground_h(x);
+      for (int k = 0; k < gh; ++k) {
+        const int y = H - 1 - k;
+        const Px c = (k == gh - 1) ? Px{220, 228, 248} : Px{170, 182, 215};
+        frame.Set(x, y, c);
+        frame.Add(x, y, {255, 120, 30}, 0.55f * warmth(x, y));
+      }
+    }
+    // Fireplace: flames, logs with glowing embers, hearth stones.
+    for (int y = fire_top; y < fire_top + kFireH; ++y)
+      for (int x = 0; x < kFireW; ++x) {
+        const float h = fire_heat_at(x, y);
+        if (h > 0.03f) frame.Lighten(x, y, FireColor(h));
+      }
+    for (int x = 1; x <= 10; ++x)
+      frame.Set(x, H - 2, (x == 1 || x == 10) ? Px{150, 100, 55} : Px{95, 45, 15});
+    for (int x = 3; x <= 8; ++x) {
+      Px c = (x == 3 || x == 8) ? Px{140, 92, 50} : Px{80, 38, 12};
+      if (x > 3 && x < 8) {
+        const float e = 0.3f + 0.7f * uni(rng);
+        c = {c.r + 170 * e, c.g + 45 * e, c.b};
+      }
+      frame.Set(x, H - 3, c);
+    }
+    for (int x = 0; x < kFireW; ++x)
+      frame.Set(x, H - 1, (x % 4 == 3) ? Px{35, 35, 40} : Px{70, 66, 64});
+    for (const Bit &b : steam) {
+      const float v = 90 * b.life;
+      frame.Lighten(int(b.x), int(b.y), {v, v, v});
+    }
+    for (const Bit &b : blown)
+      frame.Mix(int(b.x), int(b.y), {230, 235, 250}, std::min(1.0f, b.life * 1.5f));
+    // Santa's sleigh and its trail.
+    for (const Bit &b : sparkles) {
+      const float v = b.life * (0.6f + 0.4f * uni(rng));
+      frame.Lighten(int(b.x), int(b.y), {255 * v, 200 * v, 60 * v});
+    }
+    if (sleigh_on) {
+      const int sx = int(floorf(sleigh_x)), sy = 2;
+      for (int r = 0; r < kSleighH; ++r)
+        for (int c = 0; c < kSleighW; ++c) {
+          const char ch = kSleigh[r][c];
+          if (ch == '.') continue;
+          Px col = SleighColor(ch);
+          if (ch == 'N') {  // Rudolph's nose glows
+            const float g = 0.7f + 0.3f * sinf(t * 8);
+            col = {255 * g, 20 * g, 0};
+          }
+          frame.Set(sx + c, sy + r, col);
+        }
+    }
+
+    frame.Show(offscreen);
+    offscreen = matrix->SwapOnVSync(offscreen);
+    usleep(frame_us);
+  }
+
+  matrix->Clear();
+  delete matrix;
+  return 0;
+}

@@ -6,7 +6,7 @@ RGB_LIBDIR = $(RGB_LIB_DISTRIBUTION)/lib
 CXXFLAGS = -Wall -O3 -g -std=c++17 -I$(RGB_INCDIR)
 LDFLAGS = -L$(RGB_LIBDIR) -lrgbmatrix -lrt -lm -lpthread
 
-PROGRAMS = rainbow-clock fire
+PROGRAMS = rainbow-clock fire snow-clock
 
 all: $(PROGRAMS)
 

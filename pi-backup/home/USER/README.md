@@ -7,6 +7,7 @@ The 64×32 LED panel can only be driven by **one app at a time**. Each app is a 
 | Service | Shows | Needs |
 |---|---|---|
 | `fire-clock` | Burning clock: fire, minute-change explosion, colour theme that changes every hour | nothing extra |
+| `snow-clock` | Christmas clock: falling snow that settles, small fireplace, twinkling tree, Santa's sleigh on the hour | nothing extra |
 | `matrix-waterfall-clock` | Clock over a 863–870 MHz spectrum waterfall | the radio set in `~/matrix-waterfall/waterfall.conf` (HackRF or Corecell) plugged into USB |
 | `matrix-waterfall` | The same waterfall, without the clock | same as above |
 | `rainbow-clock` | Simple rainbow-gradient clock | not installed (see the end of this file) |
@@ -14,7 +15,7 @@ The 64×32 LED panel can only be driven by **one app at a time**. Each app is a 
 ## What is running now?
 
 ```sh
-for s in fire-clock matrix-waterfall-clock matrix-waterfall; do
+for s in fire-clock snow-clock matrix-waterfall-clock matrix-waterfall; do
   echo "$s: $(systemctl is-enabled $s) / $(systemctl is-active $s)"
 done
 ```
@@ -36,6 +37,10 @@ Examples:
 # Fire clock -> waterfall clock (plug the radio in first)
 sudo systemctl disable --now fire-clock
 sudo systemctl enable --now matrix-waterfall-clock
+
+# Fire clock -> Christmas snow clock
+sudo systemctl disable --now fire-clock
+sudo systemctl enable --now snow-clock
 
 # Waterfall clock -> fire clock (e.g. the radio is unplugged)
 sudo systemctl disable --now matrix-waterfall-clock
@@ -81,14 +86,14 @@ vcgencmd get_throttled                  # 0x0 = power OK since boot
 
 | Path | What |
 |---|---|
-| `~/rainbow-clock/` | Fire clock and rainbow clock: sources (`fire.cc`, `rainbow-clock.cc`), `Makefile`, binaries |
+| `~/rainbow-clock/` | Fire, snow and rainbow clocks: sources (`fire.cc`, `snow-clock.cc`, `rainbow-clock.cc`), `Makefile`, binaries |
 | `~/matrix-waterfall/` | Waterfall app: `run.sh`, `waterfall.conf`, `matrix_waterfall` |
 | `~/rpi-rgb-led-matrix/` | LED matrix library (hzeller/rpi-rgb-led-matrix) |
 | `/etc/systemd/system/*.service` | The installed services |
 
 Every app uses the same panel settings, needed for this panel: `--led-rows=32 --led-cols=64 --led-gpio-mapping=adafruit-hat --led-slowdown-gpio=4 --led-pixel-mapper=Rotate:180 --led-rgb-sequence=RBG`. The panel is mounted upside down and has green and blue swapped.
 
-The `fire` options (themes, explosion, colours…): `~/rainbow-clock/fire -h`. Full project notes: https://github.com/larkolab/rpi_led_matrix
+The `fire` options (themes, explosion, colours…): `~/rainbow-clock/fire -h`. The snow clock's options (amount of snow, wind, clock colour, demo mode): `~/rainbow-clock/snow-clock -h`. Full project notes: https://github.com/larkolab/rpi_led_matrix
 
 ### Installing the rainbow clock as an app
 
