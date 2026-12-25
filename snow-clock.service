@@ -13,7 +13,8 @@ ExecStart=/home/USER/rainbow-clock/snow-clock -t %%H:%%M \
   --led-slowdown-gpio=4 \
   --led-brightness=40 \
   --led-pixel-mapper=Rotate:180 \
-  --led-rgb-sequence=RBG
+  --led-rgb-sequence=RBG \
+  --led-pwm-bits=9
 Restart=on-failure
 RestartSec=5
 
