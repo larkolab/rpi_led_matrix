@@ -1,0 +1,22 @@
+[Unit]
+Description=Evil glowing eyes that follow you (Pi camera) on the 64x32 RGB LED matrix
+After=multi-user.target
+# same panel as the other apps: starting one stops the others
+Conflicts=fire-clock.service snow-clock.service rainbow-clock.service matrix-waterfall.service matrix-waterfall-clock.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/USER/rainbow-clock
+ExecStart=/home/USER/rainbow-clock/evil-eyes \
+  --led-rows=32 --led-cols=64 \
+  --led-gpio-mapping=adafruit-hat \
+  --led-slowdown-gpio=4 \
+  --led-brightness=40 \
+  --led-pixel-mapper=Rotate:180 \
+  --led-rgb-sequence=RBG \
+  --led-pwm-bits=9
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

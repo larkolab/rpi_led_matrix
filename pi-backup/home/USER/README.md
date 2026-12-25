@@ -25,11 +25,12 @@ The commands below do the same from a terminal.
 | `matrix-waterfall-clock` | Clock over a 863–870 MHz spectrum waterfall | the radio set in `~/matrix-waterfall/waterfall.conf` (HackRF or Corecell) plugged into USB |
 | `matrix-waterfall` | The same waterfall, without the clock | same as above |
 | `rainbow-clock` | Simple rainbow-gradient clock with the date | nothing extra |
+| `evil-eyes` | Glowing demon eyes that wake up and follow your face (see [Evil eyes](#evil-eyes)) | the Pi camera |
 
 ## What is running now?
 
 ```sh
-for s in fire-clock snow-clock rainbow-clock matrix-waterfall-clock matrix-waterfall; do
+for s in fire-clock snow-clock rainbow-clock evil-eyes matrix-waterfall-clock matrix-waterfall; do
   echo "$s: $(systemctl is-enabled $s) / $(systemctl is-active $s)"
 done
 ```
@@ -128,6 +129,20 @@ sudo ./snow-clock -D 15 $F         # a gust and a sleigh every 15 s
 sudo systemctl start snow-clock    # back to normal
 ```
 
+## Evil eyes
+
+Two red eyes with slit pupils, a bloodshot eyeball and a halo, best in a dark room (`~/rainbow-clock/evil-eyes`, service `evil-eyes`). The camera looks for faces (OpenCV) and for movement.
+
+| What happens | Eyes |
+|---|---|
+| Nobody there | Shut; every 15–45 s a crack opens and they slide from side to side |
+| A face appears | Snap wide open with a flare and a shudder, then follow the face |
+| The face comes close | Squint, glow brighter, turn inwards, tremble |
+| Movement but no face (dark room) | Suspicious half-open stare towards the movement |
+| Everyone left | Search the room for 20 s (`-S`), then close slowly |
+
+Options (`~/rainbow-clock/evil-eyes -h`, or the web page): `-P red|amber|green|violet`, `-S` search seconds, `-X` swap left/right if the eyes look away from you, `-m` smallest face in pixels, `-r` camera fps (lower sees better in the dark), `-D` demo without camera, `-v` log what the camera sees.
+
 ## Waterfall: choose the radio
 
 Edit `~/matrix-waterfall/waterfall.conf`:
@@ -155,7 +170,7 @@ vcgencmd get_throttled                  # 0x0 = power OK since boot
 
 | Path | What |
 |---|---|
-| `~/rainbow-clock/` | Fire, snow and rainbow clocks: sources (`fire.cc`, `snow-clock.cc`, `rainbow-clock.cc`), `Makefile`, binaries |
+| `~/rainbow-clock/` | Fire, snow and rainbow clocks and the evil eyes: sources (`fire.cc`, `snow-clock.cc`, `rainbow-clock.cc`, `evil-eyes.cc`), `Makefile`, binaries |
 | `~/matrix-waterfall/` | Waterfall app: `run.sh`, `waterfall.conf`, `matrix_waterfall` |
 | `~/matrix-web/` | The web page: `matrix-web.py`, `matrix-web.service`, `install.sh` |
 | `/etc/matrix-web/` | Web page settings (`config.json`) and password hash (`auth`) |

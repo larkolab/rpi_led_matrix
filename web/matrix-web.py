@@ -82,7 +82,8 @@ APPS = [
              opt("C", "Clock colour r,g,b (empty: theme)", "color", "", empty=True),
              opt("F", "Font", "font", "9x18B.bdf"),
              opt("y", "Clock top row (-1: centred)", "int", 3, min=-1, max=31),
-             opt("x", "Explode at each minute", "select", "1", choices=["1", "0"]),
+             opt("x", "Explode at each minute", "select", "1", choices=["1", "0"],
+                 labels={"1": "yes", "0": "no"}),
              opt("c", "Cooling (higher: shorter flames)", "float", 0.075, min=0.01, max=0.5),
              opt("i", "Ember intensity", "float", 1.0, min=0.5, max=1.2),
              opt("w", "Wind", "float", 0.0, min=-1, max=1),
@@ -99,6 +100,20 @@ APPS = [
              opt("f", "Font", "font", "7x13B.bdf"),
              opt("p", "Rainbow speed", "float", 0.15, min=0, max=5),
              opt("w", "Rainbow width (pixels)", "float", 64.0, min=1, max=1000),
+         ]),
+    dict(id="evil-eyes", name="Evil eyes", kind="clock", binary="evil-eyes",
+         brightness=40, fixed=["--led-pwm-bits=9"],
+         help="Glowing demon eyes that wake up and follow faces seen by the camera.",
+         options=[
+             opt("P", "Eye colour", "select", "red", choices=["red", "amber", "green", "violet"]),
+             opt("S", "Search time before closing (s)", "int", 20, min=2, max=600),
+             opt("R", "Camera mounted upside down", "select", "1", choices=["1", "0"],
+                 labels={"1": "yes", "0": "no"}),
+             opt("X", "Swap left/right (eyes look away from you)", "bool", False),
+             opt("m", "Smallest face (pixels, of 320)", "int", 24, min=12, max=200),
+             opt("r", "Camera fps (lower: sees better in the dark)", "int", 15, min=2, max=30),
+             opt("f", "Panel fps", "int", 40, min=10, max=120),
+             opt("v", "Verbose log (what the camera sees)", "bool", False),
          ]),
     dict(id="matrix-waterfall-clock", name="Waterfall + clock", kind="waterfall",
          brightness=40, clock=True,
@@ -524,10 +539,7 @@ def option_field(app, o, cfg):
         return f"<label><input type=checkbox name={name}{chk}> {lab}</label>"
     if k in ("select", "font"):
         choices = o["choices"] if k == "select" else fonts()
-        if k == "select" and o["flag"] == "x":
-            labels = {"1": "yes", "0": "no"}
-        else:
-            labels = {}
+        labels = o.get("labels", {})
         opts = "".join(f"<option value='{esc(c)}'{' selected' if c == v else ''}>"
                        f"{esc(labels.get(c, c))}</option>" for c in choices)
         return f"<label>{lab}<select name={name}>{opts}</select></label>"
