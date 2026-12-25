@@ -7,12 +7,15 @@
 // in the bottom-right corner.
 //
 // At each minute change a gust of wind blows the snow off the digits before
-// the new time appears. On the hour, Santa's sleigh crosses the sky. A
+// the new time appears. Every 15 minutes Santa's sleigh crosses the sky
+// behind the clock, at a slightly different height each time; now and then
+// it dives into the fireplace instead, crashes with a small explosion, and a
+// tiny Santa on fire runs off to the right. A
 // snowman is built in the middle over 10 minutes and blown apart by the gust
 // of every 10th minute.
 //
 // Usage: ./snow-clock [-t fmt] [-F font.bdf] [-C r,g,b] [-y top] [-n density]
-//                     [-w wind] [-f fps] [-D seconds] [-S seconds]
+//                     [-w wind] [-f fps] [-D seconds] [-S seconds] [-K chance]
 //                     [--led-... options]
 
 #include "led-matrix.h"
@@ -159,6 +162,25 @@ static const int kSnowmanW = 11, kSnowmanH = 12;
 static const char *kSnowmanDeco[] = {"b", "a", "s", "e", "c", "hH"};
 static const int kNumDeco = 6;
 
+// Tiny Santa running right, two leg frames. W white, r red, s skin,
+// k belt, b boots.
+static const char *kSantaRun[2][6] = {
+  {"Wr.", "rrr", ".ss", "rWr", "rkr", "b.b"},
+  {"Wr.", "rrr", ".ss", "rWr", "rkr", ".b."},
+};
+static const int kSantaW = 3, kSantaH = 6;
+
+static Px SantaColor(char c) {
+  switch (c) {
+    case 'W': return {240, 240, 240};
+    case 'r': return {220, 0, 0};
+    case 's': return {255, 170, 130};
+    case 'k': return {45, 30, 20};
+    case 'b': return {80, 45, 25};
+    default:  return {0, 0, 0};
+  }
+}
+
 static Px SnowmanColor(char c) {
   switch (c) {
     case 'e': case 'b': case 'O': return {15, 15, 20};
@@ -182,6 +204,7 @@ static const char *kSleigh[] = {
   "................GGGGGGG",
 };
 static const int kSleighW = 23, kSleighH = 6;
+
 
 static Px SleighColor(char c) {
   switch (c) {
@@ -215,7 +238,9 @@ static void Usage(const char *prog) {
           "  -w <wind>       wind strength 0..2 (default 1)\n"
           "  -f <fps>        frames per second (default 30)\n"
           "  -D <seconds>    demo: gust + sleigh every N seconds (default off)\n"
-          "  -S <seconds>    snowman build time before it is blown away (default 600)\n",
+          "                  (normally the sleigh comes every 15 minutes)\n"
+          "  -S <seconds>    snowman build time before it is blown away (default 600)\n"
+          "  -K <chance>     chance that a sleigh crashes into the fire, 0..1 (default 0.25)\n",
           prog);
   rgb_matrix::PrintMatrixFlags(stderr);
 }
@@ -235,8 +260,9 @@ int main(int argc, char *argv[]) {
   float density = 1.0f, wind_strength = 1.0f, fps = 30;
   int demo_secs = 0;
   int snowman_secs = 600;
+  float crash_chance = 0.25f;
   int opt;
-  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:S:h")) != -1) {
+  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:S:K:h")) != -1) {
     switch (opt) {
       case 't': time_fmt = optarg; break;
       case 'F': font_file = optarg; break;
@@ -255,6 +281,7 @@ int main(int argc, char *argv[]) {
       case 'f': fps = atof(optarg); break;
       case 'D': demo_secs = atoi(optarg); break;
       case 'S': snowman_secs = std::max(20, atoi(optarg)); break;
+      case 'K': crash_chance = std::clamp(float(atof(optarg)), 0.0f, 1.0f); break;
       default: Usage(argv[0]); return 1;
     }
   }
@@ -414,8 +441,24 @@ int main(int argc, char *argv[]) {
   float wind = 0, wind_target = 0, gust = 0, gust_peak = 0;
   int gust_frame = -1;  // frames since the gust started, -1 = calm
   int wind_timer = 0;
-  float sleigh_x = 0;
-  bool sleigh_on = false;
+  float sleigh_x = 0, sleigh_y = 2, sleigh_y0 = 2;
+  bool sleigh_on = false, sleigh_crash = false;
+  // Crash: the sleigh dives so its front reaches x=2 with its runners just
+  // above the logs, then explodes; Santa climbs out of the fire and runs.
+  const float kCrashX = 2, kCrashY = H - 4 - (kSleighH - 1);
+  const float impact_x = 6, impact_y = H - 5;
+  std::vector<Piece> crash_bits;      // sleigh pieces and fire sparks
+  std::vector<Bit> santa_flames;
+  int flash_frame = -1, santa_delay = -1, santa_frame = 0;
+  float fire_boost = 0, santa_x = 0;
+  bool santa_on = false;
+  auto launch_sleigh = [&]() {
+    if (sleigh_on || santa_on || santa_delay >= 0) return;
+    sleigh_crash = uni(rng) < crash_chance;
+    sleigh_y0 = sleigh_y = int(uni(rng) * (sleigh_crash ? 5 : 7));  // vary the height
+    sleigh_x = W;
+    sleigh_on = true;
+  };
   time_t last_demo = time(nullptr);
 
   // Minute change: the snow on the digits blows away, new time fades in.
@@ -452,7 +495,7 @@ int main(int argc, char *argv[]) {
         strcpy(shown_str, clock_str);
         if (!first) {
           blow_off();
-          if (tm.tm_min == 0 && !sleigh_on) { sleigh_on = true; sleigh_x = W; }
+          if (tm.tm_min % 15 == 0) launch_sleigh();
         }
         render_text(clock_str);
         // Snow left resting on pixels that are no longer digits falls away.
@@ -461,7 +504,7 @@ int main(int argc, char *argv[]) {
       } else if (demo_secs > 0 && now - last_demo >= demo_secs) {
         last_demo = now;
         blow_off();
-        if (!sleigh_on) { sleigh_on = true; sleigh_x = W; }
+        launch_sleigh();
       }
       appear = std::min(1.0f, appear + 1.0f / (0.6f * fps));
     }
@@ -544,6 +587,7 @@ int main(int argc, char *argv[]) {
     for (int x = 0; x < kFireW; ++x) {
       float e = 0;
       if (x >= 2 && x <= 9) e = (0.65f + 0.35f * uni(rng)) * ((x == 2 || x == 9) ? 0.7f : 1.0f);
+      if (fire_boost > 0 && x >= 1 && x <= 10) e = std::max(e, 0.6f) * (1.0f + 0.5f * fire_boost);
       fheat[kFireH * kFireW + x] = fheat[(kFireH + 1) * kFireW + x] = e;
     }
     for (int y = 0; y < kFireH; ++y) {
@@ -553,7 +597,7 @@ int main(int argc, char *argv[]) {
       for (int x = 0; x < kFireW; ++x) {
         const int xl = std::max(0, x - 1), xr = std::min(kFireW - 1, x + 1);
         const float avg = (r1[xl] + r1[x] + r1[xr] + r2[x]) * 0.25f;
-        fnext[y * kFireW + x] = std::max(0.0f, avg - cr[x] * 0.17f);
+        fnext[y * kFireW + x] = std::max(0.0f, avg - cr[x] * 0.17f * (1.0f - 0.45f * fire_boost));
       }
     }
     std::copy(fnext.begin(), fnext.end(), fheat.begin());
@@ -676,12 +720,73 @@ int main(int argc, char *argv[]) {
     sparkles.erase(std::remove_if(sparkles.begin(), sparkles.end(), dead), sparkles.end());
 
     if (sleigh_on) {
-      sleigh_x -= 0.45f;
-      if (uni(rng) < 0.8f)
+      if (sleigh_crash) {  // level at first, then a steepening dive
+        sleigh_x -= 0.55f;
+        const float prog = std::clamp((W - sleigh_x) / (W - kCrashX), 0.0f, 1.0f);
+        sleigh_y = sleigh_y0 + (kCrashY - sleigh_y0) * prog * prog;
+      } else {
+        sleigh_x -= 0.45f;
+      }
+      if (uni(rng) < 0.8f)  // sparkle trail behind the sleigh
         sparkles.push_back({sleigh_x + kSleighW - 1 + uni(rng) * 3,
-                            2.0f + 3 + (uni(rng) - 0.5f) * 3, 0, 0, 1.0f});
-      if (sleigh_x < -kSleighW - 4) sleigh_on = false;
+                            sleigh_y + 3 + (uni(rng) - 0.5f) * 3, 0, 0, 1.0f});
+      if (!sleigh_crash && sleigh_x < -kSleighW - 4) sleigh_on = false;
+      if (sleigh_crash && sleigh_x <= kCrashX) {
+        // Boom: the sleigh breaks into its coloured pixels, sparks fly, the
+        // fire flares up, and Santa comes out a second later.
+        sleigh_on = false;
+        const int sx = int(floorf(sleigh_x)), sy = int(floorf(sleigh_y));
+        for (int r = 0; r < kSleighH; ++r)
+          for (int c = 0; c < kSleighW; ++c) {
+            const char ch = kSleigh[r][c];
+            if (ch == '.') continue;
+            crash_bits.push_back({float(sx + c), float(sy + r),
+                                  (uni(rng) - 0.5f) * 1.4f + (c - 8) * 0.03f,
+                                  -0.4f - uni(rng) * 1.0f, 1.0f, SleighColor(ch)});
+          }
+        for (int i = 0; i < 25; ++i) {
+          const float a = 3.1416f * (1.0f + uni(rng));  // upward half circle
+          const float v = 0.4f + uni(rng) * 1.0f;
+          crash_bits.push_back({impact_x, impact_y, cosf(a) * v, sinf(a) * v, 1.0f,
+                                FireColor(0.6f + 0.4f * uni(rng))});
+        }
+        flash_frame = 0;
+        fire_boost = 1.0f;
+        santa_delay = int(fps * 1.0f);
+      }
     }
+    for (Piece &pc : crash_bits) {  // ballistic
+      pc.x += pc.vx;
+      pc.y += pc.vy;
+      pc.vy += 0.05f;
+      pc.vx *= 0.99f;
+      pc.life -= 0.012f;
+    }
+    crash_bits.erase(std::remove_if(crash_bits.begin(), crash_bits.end(),
+                                    [&](const Piece &pc) {
+                                      return pc.life <= 0 || pc.y >= H || pc.x < -1 || pc.x > W;
+                                    }),
+                     crash_bits.end());
+    if (flash_frame >= 0 && ++flash_frame > 8) flash_frame = -1;
+    fire_boost = std::max(0.0f, fire_boost - 1.0f / (3.0f * fps));
+    if (santa_delay >= 0 && --santa_delay < 0) {
+      santa_on = true;
+      santa_x = 7;
+      santa_frame = 0;
+    }
+    if (santa_on) {  // runs right along the top of the snow, trailing flames
+      santa_x += 0.55f;
+      ++santa_frame;
+      const int cx = std::clamp(int(santa_x) + 1, 0, W - 1);
+      const float top = H - 1 - ground_h(cx) - (kSantaH - 1);
+      for (int i = 0; i < 2; ++i)
+        santa_flames.push_back({santa_x + 1 - uni(rng) * 2, top + uni(rng) * 2,
+                                -0.15f - uni(rng) * 0.25f, -0.3f - uni(rng) * 0.3f, 1.0f});
+      if (santa_x > W + 2) santa_on = false;
+    }
+    for (Bit &b : santa_flames) { b.x += b.vx; b.y += b.vy; b.life -= 0.08f; }
+    santa_flames.erase(std::remove_if(santa_flames.begin(), santa_flames.end(), dead),
+                       santa_flames.end());
 
     // 5. Render ---------------------------------------------------------------
     // Night sky with a warm halo around the fire.
@@ -699,6 +804,25 @@ int main(int argc, char *argv[]) {
     // Far snow behind the clock.
     for (const Flake &f : flakes)
       if (f.layer == 0) frame.Lighten(int(f.x), int(f.y), {55, 60, 85});
+    // Santa's sleigh and its trail, behind the clock.
+    for (const Bit &b : sparkles) {
+      const float v = b.life * (0.6f + 0.4f * uni(rng));
+      frame.Lighten(int(b.x), int(b.y), {255 * v, 200 * v, 60 * v});
+    }
+    if (sleigh_on) {
+      const int sx = int(floorf(sleigh_x)), sy = int(floorf(sleigh_y));
+      for (int r = 0; r < kSleighH; ++r)
+        for (int c = 0; c < kSleighW; ++c) {
+          const char ch = kSleigh[r][c];
+          if (ch == '.') continue;
+          Px col = SleighColor(ch);
+          if (ch == 'N') {  // Rudolph's nose glows
+            const float g = 0.7f + 0.3f * sinf(t * 8);
+            col = {255 * g, 20 * g, 0};
+          }
+          frame.Set(sx + c, sy + r, col);
+        }
+    }
     // Clock.
     for (int i = 0; i < W * H; ++i)
       if (text.mask()[i])
@@ -775,25 +899,28 @@ int main(int argc, char *argv[]) {
     }
     for (const Bit &b : blown)
       frame.Mix(int(b.x), int(b.y), {230, 235, 250}, std::min(1.0f, b.life * 1.5f));
-    // Santa's sleigh and its trail.
-    for (const Bit &b : sparkles) {
-      const float v = b.life * (0.6f + 0.4f * uni(rng));
-      frame.Lighten(int(b.x), int(b.y), {255 * v, 200 * v, 60 * v});
-    }
-    if (sleigh_on) {
-      const int sx = int(floorf(sleigh_x)), sy = 2;
-      for (int r = 0; r < kSleighH; ++r)
-        for (int c = 0; c < kSleighW; ++c) {
-          const char ch = kSleigh[r][c];
-          if (ch == '.') continue;
-          Px col = SleighColor(ch);
-          if (ch == 'N') {  // Rudolph's nose glows
-            const float g = 0.7f + 0.3f * sinf(t * 8);
-            col = {255 * g, 20 * g, 0};
-          }
-          frame.Set(sx + c, sy + r, col);
+    // Crash: flash, flying pieces, then Santa running with his flames.
+    if (flash_frame >= 0)
+      for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+          const float d = hypotf(x - impact_x, y - impact_y);
+          const float k = (1.0f - flash_frame / 8.0f) * std::max(0.0f, 1.0f - d / 14.0f);
+          if (k > 0) frame.Add(x, y, {255, 200, 120}, k);
+        }
+    for (const Piece &pc : crash_bits)
+      frame.Mix(int(pc.x), int(pc.y), pc.col, std::min(1.0f, pc.life * 1.5f));
+    if (santa_on) {
+      const int fr = (santa_frame / 4) % 2;
+      const int sx = int(santa_x), cx = std::clamp(sx + 1, 0, W - 1);
+      const int sy = H - 1 - ground_h(cx) - (kSantaH - 1);
+      for (int r = 0; r < kSantaH; ++r)
+        for (int c = 0; c < kSantaW; ++c) {
+          const char ch = kSantaRun[fr][r][c];
+          if (ch != '.') frame.Set(sx + c, sy + r, SantaColor(ch));
         }
     }
+    for (const Bit &b : santa_flames)
+      frame.Lighten(int(b.x), int(b.y), FireColor(0.3f + 0.65f * b.life));
 
     frame.Show(offscreen);
     offscreen = matrix->SwapOnVSync(offscreen);
