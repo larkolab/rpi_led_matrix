@@ -66,6 +66,8 @@ Hourly themes cycle by `hour % 6`:
 
 ## Day-to-day commands (on the Pi)
 
+The Pi has its own guide in its home folder, `~/README.md` (copy in [`pi-backup/home/USER/README.md`](pi-backup/home/USER/README.md)). It explains how to switch the app that starts at boot when several matrix apps are installed.
+
 ```sh
 sudo systemctl stop fire-clock       # free the panel
 sudo systemctl start fire-clock      # bring the clock back
