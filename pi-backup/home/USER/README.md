@@ -7,7 +7,7 @@ The 64×32 LED panel can only be driven by **one app at a time**. Each app is a 
 | Service | Shows | Needs |
 |---|---|---|
 | `fire-clock` | Burning clock: fire, minute-change explosion, colour theme that changes every hour | nothing extra |
-| `snow-clock` | Christmas clock: falling snow that settles, small fireplace, twinkling tree, Santa's sleigh on the hour | nothing extra |
+| `snow-clock` | Christmas clock: snow, fireplace, tree, a snowman built every 10 minutes, Santa's sleigh every 15 minutes (see [Snow clock](#snow-clock)) | nothing extra |
 | `matrix-waterfall-clock` | Clock over a 863–870 MHz spectrum waterfall | the radio set in `~/matrix-waterfall/waterfall.conf` (HackRF or Corecell) plugged into USB |
 | `matrix-waterfall` | The same waterfall, without the clock | same as above |
 | `rainbow-clock` | Simple rainbow-gradient clock | not installed (see the end of this file) |
@@ -58,6 +58,55 @@ sudo systemctl start fire-clock         # back to the clock
 ```
 
 The boot choice is untouched: after a reboot, the enabled app comes back.
+
+## Snow clock
+
+A Christmas night scene around the clock (`~/rainbow-clock/snow-clock`, service `snow-clock`).
+
+**Always on screen**
+- **Snow** falls in three layers. Far flakes are small and dim and pass behind the clock. Near flakes settle on the digits (up to 2 pixels deep), on the tree and on the snowman, and build a snowbank along the bottom that slowly grows.
+- **Fireplace** (bottom left): flames on two logs, with glowing embers. It casts a flickering orange glow on the sky and the snow, and flakes that fall into it melt in a puff of steam.
+- **Christmas tree** (bottom right): a twinkling gold star and lights in red, gold, blue, magenta and white.
+- **Stars** twinkle in the sky, and a gentle wind changes direction every few seconds.
+
+**What happens when**
+
+| When | What |
+|---|---|
+| Every minute | A gust of about 3 s blows the snow off the digits; the new time fades in and starts collecting snow again |
+| :00 → :08½, :10 → :18½ … | A snowman is built in the middle, pixel by pixel from the bottom |
+| last 1½ min of each 10 | The snowman's details appear: buttons, arms, scarf, eyes, carrot, then the top hat |
+| :00, :10, :20, :30, :40, :50 | The gust blows the snowman apart (the carrot and hat fly too) and a new one starts |
+| :00, :15, :30, :45 | Santa's sleigh crosses the sky behind the clock, with Rudolph's glowing nose and a trail of gold sparkles |
+| 1 sleigh in 4, at random | The sleigh dives into the fireplace instead and explodes, the fire flares up, and a tiny Santa on fire runs off to the right along the snowbank |
+
+**Options** (`~/rainbow-clock/snow-clock -h` for the full list)
+
+| Option | Effect | Default |
+|---|---|---|
+| `-K <0..1>` | chance that a sleigh crashes into the fire | `0.25` |
+| `-S <seconds>` | snowman build time before it is blown away | `600` |
+| `-n <0.2..3>` | amount of snow | `1` |
+| `-w <0..2>` | wind strength | `1` |
+| `-C r,g,b` | clock colour | `190,220,255` (icy white) |
+| `-t <fmt>` | time format | `%H:%M` |
+| `-D <seconds>` | demo: a gust and a sleigh every N seconds | off |
+
+To change an option for good, edit the `ExecStart` line in `/etc/systemd/system/snow-clock.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart snow-clock`.
+
+The service also uses `--led-pwm-bits=9`. Keep it: the dim night sky otherwise shows faint lines flashing on the panel.
+
+**Demos**: to see everything quickly, stop the service and run one of these; Ctrl-C stops it.
+
+```sh
+sudo systemctl stop snow-clock
+cd ~/rainbow-clock
+F="--led-rows=32 --led-cols=64 --led-gpio-mapping=adafruit-hat --led-slowdown-gpio=4 --led-brightness=40 --led-pixel-mapper=Rotate:180 --led-rgb-sequence=RBG --led-pwm-bits=9"
+sudo ./snow-clock -D 10 -K 1 $F    # a sleigh crash every 10 s
+sudo ./snow-clock -S 40 $F         # a snowman built and blown away every 40 s
+sudo ./snow-clock -D 15 $F         # a gust and a sleigh every 15 s
+sudo systemctl start snow-clock    # back to normal
+```
 
 ## Waterfall: choose the radio
 
