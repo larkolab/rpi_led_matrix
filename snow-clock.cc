@@ -7,10 +7,13 @@
 // in the bottom-right corner.
 //
 // At each minute change a gust of wind blows the snow off the digits before
-// the new time appears. On the hour, Santa's sleigh crosses the sky.
+// the new time appears. On the hour, Santa's sleigh crosses the sky. A
+// snowman is built in the middle over 10 minutes and blown apart by the gust
+// of every 10th minute.
 //
 // Usage: ./snow-clock [-t fmt] [-F font.bdf] [-C r,g,b] [-y top] [-n density]
-//                     [-w wind] [-f fps] [-D seconds] [--led-... options]
+//                     [-w wind] [-f fps] [-D seconds] [-S seconds]
+//                     [--led-... options]
 
 #include "led-matrix.h"
 #include "graphics.h"
@@ -135,6 +138,39 @@ static const char *kTree[] = {
 };
 static const int kTreeW = 11, kTreeH = 12;
 
+// Snowman, bottom middle. o snow, e coal eyes, b coal buttons, c carrot,
+// s scarf, a stick arms, h hat, H hat brim.
+static const char *kSnowman[] = {
+  "    hhh    ",
+  "   HHHHH   ",
+  "   oeoeo   ",
+  "   oocco   ",
+  "   ooooo   ",
+  "   sssss   ",
+  "a ooobooo a",
+  " aoooboooa ",
+  "  ooooooo  ",
+  " ooooooooo ",
+  " ooooooooo ",
+  "  ooooooo  ",
+};
+static const int kSnowmanW = 11, kSnowmanH = 12;
+// Details appear one group at a time once the snow is built.
+static const char *kSnowmanDeco[] = {"b", "a", "s", "e", "c", "hH"};
+static const int kNumDeco = 6;
+
+static Px SnowmanColor(char c) {
+  switch (c) {
+    case 'e': case 'b': case 'O': return {15, 15, 20};
+    case 'c': return {255, 110, 0};
+    case 's': return {220, 0, 0};
+    case 'a': return {120, 65, 20};
+    case 'h': return {50, 45, 65};
+    case 'H': return {70, 65, 85};
+    default:  return {235, 240, 252};
+  }
+}
+
 // Santa's sleigh flying left. A antlers, B reindeer, N red nose, ~ reins,
 // h hat, W white trim, S Santa, R sleigh, G gold runners.
 static const char *kSleigh[] = {
@@ -166,6 +202,7 @@ static Px SleighColor(char c) {
 
 struct Flake { float x, y, vy, phase; int layer; };   // layer 0 far .. 2 near
 struct Bit { float x, y, vx, vy, life; };              // blown snow, steam, sparkles
+struct Piece { float x, y, vx, vy, life; Px col; };    // bits of a blown snowman
 
 static void Usage(const char *prog) {
   fprintf(stderr,
@@ -177,7 +214,8 @@ static void Usage(const char *prog) {
           "  -n <density>    amount of snow, 0.2..3 (default 1)\n"
           "  -w <wind>       wind strength 0..2 (default 1)\n"
           "  -f <fps>        frames per second (default 30)\n"
-          "  -D <seconds>    demo: gust + sleigh every N seconds (default off)\n",
+          "  -D <seconds>    demo: gust + sleigh every N seconds (default off)\n"
+          "  -S <seconds>    snowman build time before it is blown away (default 600)\n",
           prog);
   rgb_matrix::PrintMatrixFlags(stderr);
 }
@@ -196,8 +234,9 @@ int main(int argc, char *argv[]) {
   int clock_top = 1;
   float density = 1.0f, wind_strength = 1.0f, fps = 30;
   int demo_secs = 0;
+  int snowman_secs = 600;
   int opt;
-  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:h")) != -1) {
+  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:S:h")) != -1) {
     switch (opt) {
       case 't': time_fmt = optarg; break;
       case 'F': font_file = optarg; break;
@@ -215,6 +254,7 @@ int main(int argc, char *argv[]) {
       case 'w': wind_strength = atof(optarg); break;
       case 'f': fps = atof(optarg); break;
       case 'D': demo_secs = atoi(optarg); break;
+      case 'S': snowman_secs = std::max(20, atoi(optarg)); break;
       default: Usage(argv[0]); return 1;
     }
   }
@@ -246,6 +286,8 @@ int main(int argc, char *argv[]) {
   const float fire_cx = 6, fire_cy = H - 6;
   // Tree: bottom-right, trunk on row H-2.
   const int tree_x0 = W - kTreeW, tree_y0 = H - 1 - kTreeH;
+  // Snowman: centred, standing in the snow with its base on row H-2.
+  const int sm_x0 = (W - kSnowmanW) / 2, sm_y0 = H - 1 - kSnowmanH;
 
   std::vector<uint8_t> tree_mask(W * H, 0);
   struct Light { int x, y; Px col; float phase, speed; };
@@ -286,7 +328,26 @@ int main(int argc, char *argv[]) {
   // settled[i]: depth of snow resting at pixel i (0 = none). base[i]: what
   // the pile sits on, 1 = digits, 2 = tree.
   std::vector<uint8_t> settled(W * H, 0), base(W * H, 0);
-  const uint8_t kMaxDepth[3] = {0, 2, 1};  // digits: 2 deep, tree: 1
+  const uint8_t kMaxDepth[4] = {0, 2, 1, 1};  // digits: 2 deep, tree/snowman: 1
+  // Snowman build order: snow pixels bottom-up (the hat and the arms aren't
+  // snow), then the detail groups. sm_mask = what is built so far.
+  struct SmPx { int x, y; char c; };
+  std::vector<SmPx> sm_snow;
+  std::vector<std::vector<SmPx>> sm_deco(kNumDeco);
+  for (int r = kSnowmanH - 1; r >= 0; --r)
+    for (int c = 0; c < kSnowmanW; ++c) {
+      const char ch = kSnowman[r][c];
+      if (ch == ' ') continue;
+      const SmPx px{sm_x0 + c, sm_y0 + r, ch};
+      if (ch != 'a' && ch != 'h' && ch != 'H') sm_snow.push_back(px);
+      for (int g = 0; g < kNumDeco; ++g)
+        if (strchr(kSnowmanDeco[g], ch)) sm_deco[g].push_back(px);
+    }
+  std::vector<uint8_t> sm_mask(W * H, 0);
+  std::vector<Px> sm_col(W * H);
+  std::vector<float> sm_alpha(W * H, 0.0f);
+  long sm_cycle = -1;
+  std::vector<Piece> pieces;
   std::vector<float> ground(W, 1.0f);       // snowbank height per column
   for (int x = 0; x < kFireW; ++x) ground[x] = 0;  // hearth: no snow
   auto ground_h = [&](int x) { return int(ground[x] + 0.5f); };
@@ -297,7 +358,7 @@ int main(int argc, char *argv[]) {
     x = wrapx(x);
     if (y >= H - ground_h(x)) return true;
     const int i = y * W + x;
-    return text.mask()[i] || tree_mask[i] || settled[i];
+    return text.mask()[i] || tree_mask[i] || settled[i] || sm_mask[i];
   };
 
   std::vector<Flake> flakes;
@@ -405,6 +466,61 @@ int main(int argc, char *argv[]) {
       appear = std::min(1.0f, appear + 1.0f / (0.6f * fps));
     }
 
+    // 1b. Snowman: how far it is built follows the clock (10 minutes by
+    //     default); when a new cycle starts the gust blows it apart.
+    {
+      time_t now = time(nullptr);
+      struct tm tm;
+      localtime_r(&now, &tm);
+      const long sod = tm.tm_hour * 3600L + tm.tm_min * 60L + tm.tm_sec;
+      const long cycle = sod / snowman_secs;
+      if (cycle != sm_cycle) {
+        if (sm_cycle >= 0) {
+          if (gust_frame < 0) {  // no minute gust right now: start one
+            gust_peak = 1.8f * (uni(rng) < 0.5f ? -1.0f : 1.0f) * std::max(0.4f, wind_strength);
+            gust_frame = 0;
+          }
+          const float dir = gust_peak < 0 ? -1.0f : 1.0f;
+          for (int i = 0; i < W * H; ++i) {
+            if (sm_alpha[i] > 0.05f)
+              pieces.push_back({float(i % W), float(i / W), dir * (0.4f + uni(rng) * 1.2f),
+                                -0.5f + uni(rng) * 0.4f, 1.0f, sm_col[i]});
+            if (settled[i] && base[i] == 3) { settled[i] = 0; base[i] = 0; }
+          }
+        }
+        sm_cycle = cycle;
+      }
+      const float p = float(sod % snowman_secs) / snowman_secs;
+      std::fill(sm_alpha.begin(), sm_alpha.end(), 0.0f);
+      // Snow over the first 85 % of the cycle, details over the next 12 %.
+      const float snow_n = std::clamp(p / 0.85f, 0.0f, 1.0f) * sm_snow.size();
+      for (size_t k = 0; k < sm_snow.size() && k < snow_n + 1; ++k) {
+        const SmPx &px = sm_snow[k];
+        const int i = px.y * W + px.x;
+        sm_alpha[i] = std::min(1.0f, snow_n - k);
+        const bool edge = px.x + 1 >= sm_x0 + kSnowmanW ||
+                          kSnowman[px.y - sm_y0][px.x - sm_x0 + 1] == ' ';
+        sm_col[i] = edge ? Px{195, 205, 232} : Px{235, 240, 252};
+      }
+      const float deco_n = std::clamp((p - 0.85f) / 0.12f, 0.0f, 1.0f) * kNumDeco;
+      for (int g = 0; g < kNumDeco && g < deco_n + 1; ++g) {
+        const float a = std::min(1.0f, deco_n - g);
+        if (a <= 0) continue;
+        for (const SmPx &px : sm_deco[g]) {
+          const int i = px.y * W + px.x;
+          const Px under = sm_alpha[i] > 0 ? sm_col[i] : Px{0, 0, 0};
+          const Px dc = SnowmanColor(px.c);
+          sm_col[i] = {under.r + (dc.r - under.r) * a, under.g + (dc.g - under.g) * a,
+                       under.b + (dc.b - under.b) * a};
+          sm_alpha[i] = std::max(sm_alpha[i], a);
+        }
+      }
+      for (int i = 0; i < W * H; ++i) {
+        sm_mask[i] = sm_alpha[i] > 0.5f;
+        if (sm_mask[i] && settled[i] && base[i] != 3) { settled[i] = 0; base[i] = 0; }
+      }
+    }
+
     // 2. Wind: drifts toward a new random target every few seconds; gusts
     //    decay back to calm.
     if (--wind_timer <= 0) {
@@ -505,6 +621,7 @@ int main(int argc, char *argv[]) {
           uint8_t b = 0, depth = 1;
           if (text.mask()[below]) b = 1;
           else if (tree_mask[below]) b = 2;
+          else if (sm_mask[below]) b = 3;
           else if (settled[below]) { b = base[below]; depth = settled[below] + 1; }
           // No snow sticks to the digits while the gust blows.
           if (b && depth <= kMaxDepth[b] && !(b == 1 && gusting)) {
@@ -543,6 +660,18 @@ int main(int argc, char *argv[]) {
     for (Bit &b : sparkles) { b.y += 0.04f; b.life -= 0.035f; }
     auto dead = [&](const Bit &b) { return b.life <= 0 || b.x < -1 || b.x > W || b.y > H; };
     blown.erase(std::remove_if(blown.begin(), blown.end(), dead), blown.end());
+    for (Piece &pc : pieces) {  // snowman bits: heavier, tumble with the gust
+      pc.vx += (gust * 1.1f - pc.vx) * 0.06f;
+      pc.x += pc.vx;
+      pc.y += pc.vy;
+      pc.vy += 0.02f;
+      pc.life -= 0.01f;
+    }
+    pieces.erase(std::remove_if(pieces.begin(), pieces.end(),
+                                [&](const Piece &pc) {
+                                  return pc.life <= 0 || pc.x < -1 || pc.x > W || pc.y >= H;
+                                }),
+                 pieces.end());
     steam.erase(std::remove_if(steam.begin(), steam.end(), dead), steam.end());
     sparkles.erase(std::remove_if(sparkles.begin(), sparkles.end(), dead), sparkles.end());
 
@@ -617,6 +746,11 @@ int main(int argc, char *argv[]) {
         frame.Add(x, y, {255, 120, 30}, 0.55f * warmth(x, y));
       }
     }
+    // Snowman, standing in front of the snowbank, newest part fading in.
+    for (int i = 0; i < W * H; ++i)
+      if (sm_alpha[i] > 0) frame.Mix(i % W, i / W, sm_col[i], sm_alpha[i]);
+    for (const Piece &pc : pieces)
+      frame.Mix(int(pc.x), int(pc.y), pc.col, std::min(1.0f, pc.life * 1.5f));
     // Fireplace: flames, logs with glowing embers, hearth stones.
     for (int y = fire_top; y < fire_top + kFireH; ++y)
       for (int x = 0; x < kFireW; ++x) {
