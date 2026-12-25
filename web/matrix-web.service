@@ -1,0 +1,14 @@
+[Unit]
+Description=Web page to choose the LED matrix boot app and its options (port 8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=MATRIX_HOME=/home/USER
+ExecStart=/usr/bin/python3 /home/USER/matrix-web/matrix-web.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

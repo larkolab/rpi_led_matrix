@@ -26,13 +26,14 @@ These are needed for every program on this panel:
 
 | File | What it is |
 |---|---|
-| `fire.cc` | Fire effect, with the burning clock, explosions and colour themes. Runs at boot. |
-| `snow-clock.cc` | Christmas clock: falling snow that settles on the digits, a small fireplace, a twinkling tree, Santa's sleigh on the hour. Not running at boot. |
+| `fire.cc` | Fire effect, with the burning clock, explosions and colour themes. |
+| `snow-clock.cc` | Christmas clock: falling snow that settles on the digits, a small fireplace, a twinkling tree, a snowman, Santa's sleigh every 15 minutes (wave at the camera to make it crash). Runs at boot. |
 | `snow-clock.service` | systemd unit for the snow clock (`/home/USER/` placeholder, as for the others) |
-| `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. Not running now. |
-| `Makefile` | Builds both programs against `../rpi-rgb-led-matrix` |
-| `fire-clock.service` | systemd unit, **installed and enabled** on the Pi |
-| `rainbow-clock.service` | systemd unit for the rainbow clock (not installed) |
+| `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. |
+| `Makefile` | Builds the three programs against `../rpi-rgb-led-matrix` |
+| `fire-clock.service` | systemd unit for the fire clock (installed, not enabled) |
+| `rainbow-clock.service` | systemd unit for the rainbow clock (installed by `web/install.sh`) |
+| `web/` | Web page on port 8080 to choose the boot app, start/stop apps and set their options (see below) |
 | `pi-backup/` | Snapshot of everything changed on the Pi, with the same paths (see below) |
 
 Library: [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix), cloned to `~/rpi-rgb-led-matrix` on the Pi at commit `6d137a4` (2026-12-13).
@@ -65,6 +66,27 @@ Hourly themes cycle by `hour % 6`:
 | pink | 03, 09, 15, 21 |
 | white | 04, 10, 16, 22 |
 | rainbow | 05, 11, 17, 23 |
+
+## Web page (port 8080)
+
+`web/matrix-web.py` is a small Python server (standard library only) run as root by `matrix-web.service`. Open `http://<pi-address>:8080`. It:
+
+- chooses the app enabled at boot (only one at a time), and starts, stops or switches apps
+- has an options form per app, checked against each option's range, plus brightness and free extra arguments; the waterfall apps also get the radio source from `waterfall.conf`
+- shows uptime, CPU temperature, power warnings (`vcgencmd get_throttled`) and each app's latest log lines
+
+Options are applied with a systemd drop-in, `/etc/systemd/system/<app>.service.d/matrix-web.conf`, which replaces `ExecStart`. The unit files themselves are never changed, and *Reset to defaults* deletes the drop-in. Saved values are kept in `/etc/matrix-web/config.json`.
+
+Access needs HTTP Basic auth (any user name). The password is stored as a PBKDF2 hash in `/etc/matrix-web/auth`, and every form carries a CSRF token. It is plain HTTP, so keep it on the local network.
+
+Install, from the Pi:
+
+```sh
+mkdir -p ~/matrix-web            # copy web/* there, then:
+cd ~/matrix-web && sudo ./install.sh
+```
+
+The installer puts in the service (replacing `/home/USER`), adds `rainbow-clock.service` if it is missing, and the first time prints a generated password.
 
 ## Day-to-day commands (on the Pi)
 

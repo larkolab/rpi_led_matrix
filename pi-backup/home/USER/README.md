@@ -2,6 +2,20 @@
 
 The 64×32 LED panel can only be driven by **one app at a time**. Each app is a systemd service. The one that is *enabled* starts at boot.
 
+## Easiest: the web page
+
+Open **http://<this-pi>.local:8080** from a phone or computer on the same network. Any user name works; the password was shown when the page was installed, and can be changed at the bottom of the page.
+
+- **App at boot:** choose the app (or *None*); keep *Also switch to it now* ticked to switch straight away.
+- **Start now / Stop:** try an app without changing the boot choice. Starting an app stops the others.
+- **Turn the panel off now:** stops every app.
+- **Options:** each app's settings (time format, font, colours, snow, crash chance, camera, brightness…) plus free *Extra arguments*. *Save options* restarts the app if it is running; *Reset to defaults* goes back to the service's own command line.
+- **Log:** the app's latest messages.
+
+The page is the `matrix-web` service (files in `~/matrix-web/`). Saved options are written to `/etc/systemd/system/<app>.service.d/matrix-web.conf`; the original service files are never changed. Settings and the password hash are in `/etc/matrix-web/`. The page uses plain HTTP: keep it on the home network.
+
+The commands below do the same from a terminal.
+
 ## The apps
 
 | Service | Shows | Needs |
@@ -10,12 +24,12 @@ The 64×32 LED panel can only be driven by **one app at a time**. Each app is a 
 | `snow-clock` | Christmas clock: snow, fireplace, tree, a snowman built every 10 minutes, Santa's sleigh every 15 minutes (see [Snow clock](#snow-clock)) | nothing extra |
 | `matrix-waterfall-clock` | Clock over a 863–870 MHz spectrum waterfall | the radio set in `~/matrix-waterfall/waterfall.conf` (HackRF or Corecell) plugged into USB |
 | `matrix-waterfall` | The same waterfall, without the clock | same as above |
-| `rainbow-clock` | Simple rainbow-gradient clock | not installed (see the end of this file) |
+| `rainbow-clock` | Simple rainbow-gradient clock with the date | nothing extra |
 
 ## What is running now?
 
 ```sh
-for s in fire-clock snow-clock matrix-waterfall-clock matrix-waterfall; do
+for s in fire-clock snow-clock rainbow-clock matrix-waterfall-clock matrix-waterfall; do
   echo "$s: $(systemctl is-enabled $s) / $(systemctl is-active $s)"
 done
 ```
@@ -143,6 +157,8 @@ vcgencmd get_throttled                  # 0x0 = power OK since boot
 |---|---|
 | `~/rainbow-clock/` | Fire, snow and rainbow clocks: sources (`fire.cc`, `snow-clock.cc`, `rainbow-clock.cc`), `Makefile`, binaries |
 | `~/matrix-waterfall/` | Waterfall app: `run.sh`, `waterfall.conf`, `matrix_waterfall` |
+| `~/matrix-web/` | The web page: `matrix-web.py`, `matrix-web.service`, `install.sh` |
+| `/etc/matrix-web/` | Web page settings (`config.json`) and password hash (`auth`) |
 | `~/rpi-rgb-led-matrix/` | LED matrix library (hzeller/rpi-rgb-led-matrix) |
 | `/etc/systemd/system/*.service` | The installed services |
 
@@ -150,12 +166,10 @@ Every app uses the same panel settings, needed for this panel: `--led-rows=32 --
 
 The `fire` options (themes, explosion, colours…): `~/rainbow-clock/fire -h`. The snow clock's options (amount of snow, wind, clock colour, demo mode): `~/rainbow-clock/snow-clock -h`. Full project notes: https://github.com/larkolab/rpi_led_matrix
 
-### Installing the rainbow clock as an app
+### Reinstalling the web page
 
 ```sh
-sudo cp ~/rainbow-clock/rainbow-clock.service /etc/systemd/system/
-sudo systemctl daemon-reload
-# then switch to it as above, e.g.:
-sudo systemctl disable --now fire-clock
-sudo systemctl enable --now rainbow-clock
+cd ~/matrix-web && sudo ./install.sh
 ```
+
+It also installs `rainbow-clock.service` if it is missing. A new password is generated only if `/etc/matrix-web/auth` doesn't exist: to reset a forgotten password, run `sudo rm /etc/matrix-web/auth` first.
