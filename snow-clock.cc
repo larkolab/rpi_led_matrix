@@ -10,12 +10,14 @@
 // the new time appears. Every 15 minutes Santa's sleigh crosses the sky
 // behind the clock, at a slightly different height each time; now and then
 // it dives into the fireplace instead, crashes with a small explosion, and a
-// tiny Santa on fire runs off to the right. A
+// tiny Santa on fire runs off to the right. With -M, waving a hand in front
+// of the Pi camera makes Santa come and crash right away. A
 // snowman is built in the middle over 10 minutes and blown apart by the gust
 // of every 10th minute.
 //
 // Usage: ./snow-clock [-t fmt] [-F font.bdf] [-C r,g,b] [-y top] [-n density]
 //                     [-w wind] [-f fps] [-D seconds] [-S seconds] [-K chance]
+//                     [-M] [-T fraction] [-v]
 //                     [--led-... options]
 
 #include "led-matrix.h"
@@ -30,8 +32,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <fcntl.h>
+#include <sys/types.h>
+
 #include <algorithm>
+#include <atomic>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace rgb_matrix;
@@ -223,6 +230,97 @@ static Px SleighColor(char c) {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Wave detection with the Pi camera.
+//
+// rpicam-vid streams small greyscale-able YUV420 frames into a pipe; a thread
+// compares each frame with the previous one on a 40x30 grid. A "wave" is
+// enough of the picture changing in most of the last 12 frames (~0.8 s).
+// Changes over almost the whole picture (light switched on, exposure jump)
+// are ignored.
+
+class WaveDetector {
+ public:
+  WaveDetector(float threshold, bool verbose)
+      : threshold_(threshold), verbose_(verbose) {}
+
+  // Must be called while still root (before the matrix drops privileges),
+  // so the camera process can open the camera.
+  bool Start() {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+      dup2(fds[1], 1);
+      const int devnull = open("/dev/null", O_WRONLY);
+      if (devnull >= 0) dup2(devnull, 2);
+      close(fds[0]);
+      close(fds[1]);
+      execlp("rpicam-vid", "rpicam-vid", "-n", "-t", "0", "--width", "320",
+             "--height", "240", "--framerate", "15", "--codec", "yuv420", "-o", "-",
+             (char *)nullptr);
+      _exit(127);
+    }
+    close(fds[1]);
+    in_ = fdopen(fds[0], "rb");
+    if (!in_) return false;
+    thread_ = std::thread([this] { Run(); });
+    thread_.detach();
+    return true;
+  }
+
+  // True once per detected wave.
+  bool TakeWave() { return wave_.exchange(false); }
+
+ private:
+  void Run() {
+    const int kW = 320, kH = 240, kGW = 40, kGH = 30, kCell = 8;
+    std::vector<uint8_t> buf(kW * kH * 3 / 2);
+    std::vector<float> grid(kGW * kGH), prev(kGW * kGH);
+    int frames = 0, hist = 0, cooldown = 0;
+    float peak = 0;
+    while (fread(buf.data(), 1, buf.size(), in_) == buf.size()) {
+      for (int gy = 0; gy < kGH; ++gy)  // mean brightness of each 8x8 cell
+        for (int gx = 0; gx < kGW; ++gx) {
+          int sum = 0;
+          for (int y = 0; y < kCell; ++y) {
+            const uint8_t *row = &buf[(gy * kCell + y) * kW + gx * kCell];
+            for (int x = 0; x < kCell; ++x) sum += row[x];
+          }
+          grid[gy * kGW + gx] = sum / float(kCell * kCell);
+        }
+      int changed = 0;
+      for (int i = 0; i < kGW * kGH; ++i)
+        if (fabsf(grid[i] - prev[i]) > 18.0f) ++changed;
+      prev.swap(grid);
+      const float frac = float(changed) / (kGW * kGH);
+      peak = std::max(peak, frac);
+      // Skip the first 2 s while the camera settles its exposure.
+      const bool moving = ++frames > 30 && frac > threshold_ && frac < 0.85f;
+      hist = ((hist << 1) | (moving ? 1 : 0)) & 0xFFF;  // last 12 frames
+      if (cooldown > 0) --cooldown;
+      if (cooldown == 0 && __builtin_popcount(hist) >= 7) {
+        wave_ = true;
+        cooldown = 15 * 10;  // at most one wave every 10 s
+        hist = 0;
+        if (verbose_) fprintf(stderr, "wave detected\n");
+      }
+      if (verbose_ && frames % 15 == 0) {
+        fprintf(stderr, "motion: peak %.0f%% of the picture in the last second\n", peak * 100);
+        peak = 0;
+      }
+    }
+    fprintf(stderr, "camera stream ended: no wave detection\n");
+  }
+
+  float threshold_;
+  bool verbose_;
+  FILE *in_ = nullptr;
+  std::thread thread_;
+  std::atomic<bool> wave_{false};
+};
+
 struct Flake { float x, y, vy, phase; int layer; };   // layer 0 far .. 2 near
 struct Bit { float x, y, vx, vy, life; };              // blown snow, steam, sparkles
 struct Piece { float x, y, vx, vy, life; Px col; };    // bits of a blown snowman
@@ -240,7 +338,10 @@ static void Usage(const char *prog) {
           "  -D <seconds>    demo: gust + sleigh every N seconds (default off)\n"
           "                  (normally the sleigh comes every 15 minutes)\n"
           "  -S <seconds>    snowman build time before it is blown away (default 600)\n"
-          "  -K <chance>     chance that a sleigh crashes into the fire, 0..1 (default 0.25)\n",
+          "  -K <chance>     chance that a sleigh crashes into the fire, 0..1 (default 0.25)\n"
+          "  -M              wave a hand in front of the Pi camera to make Santa crash\n"
+          "  -T <fraction>   part of the picture that must move to count as a wave (default 0.08)\n"
+          "  -v              print motion levels (to tune -T)\n",
           prog);
   rgb_matrix::PrintMatrixFlags(stderr);
 }
@@ -261,8 +362,10 @@ int main(int argc, char *argv[]) {
   int demo_secs = 0;
   int snowman_secs = 600;
   float crash_chance = 0.25f;
+  bool use_camera = false, verbose = false;
+  float wave_threshold = 0.08f;
   int opt;
-  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:S:K:h")) != -1) {
+  while ((opt = getopt(argc, argv, "t:F:C:y:n:w:f:D:S:K:MT:vh")) != -1) {
     switch (opt) {
       case 't': time_fmt = optarg; break;
       case 'F': font_file = optarg; break;
@@ -282,6 +385,9 @@ int main(int argc, char *argv[]) {
       case 'D': demo_secs = atoi(optarg); break;
       case 'S': snowman_secs = std::max(20, atoi(optarg)); break;
       case 'K': crash_chance = std::clamp(float(atof(optarg)), 0.0f, 1.0f); break;
+      case 'M': use_camera = true; break;
+      case 'T': wave_threshold = std::clamp(float(atof(optarg)), 0.01f, 0.8f); break;
+      case 'v': verbose = true; break;
       default: Usage(argv[0]); return 1;
     }
   }
@@ -293,6 +399,12 @@ int main(int argc, char *argv[]) {
   if (!font.LoadFont(font_file)) {
     fprintf(stderr, "Couldn't load font '%s'\n", font_file);
     return 1;
+  }
+
+  WaveDetector waves(wave_threshold, verbose);
+  if (use_camera && !waves.Start()) {
+    fprintf(stderr, "Couldn't start the camera; continuing without wave detection\n");
+    use_camera = false;
   }
 
   RGBMatrix *matrix = RGBMatrix::CreateFromOptions(matrix_options, runtime_opt);
@@ -441,7 +553,7 @@ int main(int argc, char *argv[]) {
   float wind = 0, wind_target = 0, gust = 0, gust_peak = 0;
   int gust_frame = -1;  // frames since the gust started, -1 = calm
   int wind_timer = 0;
-  float sleigh_x = 0, sleigh_y = 2, sleigh_y0 = 2;
+  float sleigh_x = 0, sleigh_y = 2, sleigh_y0 = 2, sleigh_dive_x0 = 0;
   bool sleigh_on = false, sleigh_crash = false;
   // Crash: the sleigh dives so its front reaches x=2 with its runners just
   // above the logs, then explodes; Santa climbs out of the fire and runs.
@@ -452,9 +564,10 @@ int main(int argc, char *argv[]) {
   int flash_frame = -1, santa_delay = -1, santa_frame = 0;
   float fire_boost = 0, santa_x = 0;
   bool santa_on = false;
-  auto launch_sleigh = [&]() {
+  auto launch_sleigh = [&](bool force_crash) {
     if (sleigh_on || santa_on || santa_delay >= 0) return;
-    sleigh_crash = uni(rng) < crash_chance;
+    sleigh_crash = force_crash || uni(rng) < crash_chance;
+    sleigh_dive_x0 = W;
     sleigh_y0 = sleigh_y = int(uni(rng) * (sleigh_crash ? 5 : 7));  // vary the height
     sleigh_x = W;
     sleigh_on = true;
@@ -495,7 +608,7 @@ int main(int argc, char *argv[]) {
         strcpy(shown_str, clock_str);
         if (!first) {
           blow_off();
-          if (tm.tm_min % 15 == 0) launch_sleigh();
+          if (tm.tm_min % 15 == 0) launch_sleigh(false);
         }
         render_text(clock_str);
         // Snow left resting on pixels that are no longer digits falls away.
@@ -504,9 +617,23 @@ int main(int argc, char *argv[]) {
       } else if (demo_secs > 0 && now - last_demo >= demo_secs) {
         last_demo = now;
         blow_off();
-        launch_sleigh();
+        launch_sleigh(false);
       }
       appear = std::min(1.0f, appear + 1.0f / (0.6f * fps));
+    }
+
+    // 1a. A wave in front of the camera: Santa comes and crashes. A sleigh
+    //     already flying turns into a crash dive from where it is.
+    if (use_camera && waves.TakeWave()) {
+      if (sleigh_on && !sleigh_crash) {
+        if (sleigh_x > kCrashX + 8) {  // still far enough from the fire to dive
+          sleigh_crash = true;
+          sleigh_y0 = sleigh_y;
+          sleigh_dive_x0 = sleigh_x;
+        }
+      } else {
+        launch_sleigh(true);
+      }
     }
 
     // 1b. Snowman: how far it is built follows the clock (10 minutes by
@@ -722,7 +849,8 @@ int main(int argc, char *argv[]) {
     if (sleigh_on) {
       if (sleigh_crash) {  // level at first, then a steepening dive
         sleigh_x -= 0.55f;
-        const float prog = std::clamp((W - sleigh_x) / (W - kCrashX), 0.0f, 1.0f);
+        const float prog = std::clamp((sleigh_dive_x0 - sleigh_x) / (sleigh_dive_x0 - kCrashX),
+                                      0.0f, 1.0f);
         sleigh_y = sleigh_y0 + (kCrashY - sleigh_y0) * prog * prog;
       } else {
         sleigh_x -= 0.45f;

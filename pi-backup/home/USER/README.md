@@ -79,12 +79,16 @@ A Christmas night scene around the clock (`~/rainbow-clock/snow-clock`, service 
 | :00, :10, :20, :30, :40, :50 | The gust blows the snowman apart (the carrot and hat fly too) and a new one starts |
 | :00, :15, :30, :45 | Santa's sleigh crosses the sky behind the clock, with Rudolph's glowing nose and a trail of gold sparkles |
 | 1 sleigh in 4, at random | The sleigh dives into the fireplace instead and explodes, the fire flares up, and a tiny Santa on fire runs off to the right along the snowbank |
+| When you wave at the camera | Santa comes right away and crashes into the fire (a sleigh already flying dives from where it is). At most once every 10 s |
 
 **Options** (`~/rainbow-clock/snow-clock -h` for the full list)
 
 | Option | Effect | Default |
 |---|---|---|
 | `-K <0..1>` | chance that a sleigh crashes into the fire | `0.25` |
+| `-M` | wave detection with the Pi camera (on in the service) | off |
+| `-T <fraction>` | part of the picture that must move to count as a wave; raise it if people walking by set it off | `0.08` |
+| `-v` | print the motion level every second, to tune `-T`: see it with `journalctl -u snow-clock -f` | off |
 | `-S <seconds>` | snowman build time before it is blown away | `600` |
 | `-n <0.2..3>` | amount of snow | `1` |
 | `-w <0..2>` | wind strength | `1` |
@@ -93,6 +97,8 @@ A Christmas night scene around the clock (`~/rainbow-clock/snow-clock`, service 
 | `-D <seconds>` | demo: a gust and a sleigh every N seconds | off |
 
 To change an option for good, edit the `ExecStart` line in `/etc/systemd/system/snow-clock.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart snow-clock`.
+
+Wave detection reacts to movement, not to the waving shape itself: bringing a hand close to the camera is enough. It runs the camera through `rpicam-vid` at 320×240. If the camera is unplugged, the clock just runs without it.
 
 The service also uses `--led-pwm-bits=9`. Keep it: the dim night sky otherwise shows faint lines flashing on the panel.
 

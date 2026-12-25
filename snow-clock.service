@@ -1,5 +1,5 @@
 [Unit]
-Description=Christmas snow clock (snow, fireplace, tree, sleigh) on the 64x32 RGB LED matrix
+Description=Christmas snow clock (snow, fireplace, tree, sleigh; wave at the camera to make Santa crash) on the 64x32 RGB LED matrix
 After=multi-user.target
 # same panel as the other apps: starting one stops the others
 Conflicts=fire-clock.service rainbow-clock.service matrix-waterfall.service matrix-waterfall-clock.service
@@ -7,7 +7,7 @@ Conflicts=fire-clock.service rainbow-clock.service matrix-waterfall.service matr
 [Service]
 Type=simple
 WorkingDirectory=/home/USER/rainbow-clock
-ExecStart=/home/USER/rainbow-clock/snow-clock -t %%H:%%M \
+ExecStart=/home/USER/rainbow-clock/snow-clock -t %%H:%%M -M \
   --led-rows=32 --led-cols=64 \
   --led-gpio-mapping=adafruit-hat \
   --led-slowdown-gpio=4 \
