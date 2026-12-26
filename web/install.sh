@@ -7,7 +7,7 @@ USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 DIR=$(cd "$(dirname "$0")" && pwd)
 
 # Units not installed by default: add them so the page can offer them
-for s in rainbow-clock hand-mirror; do
+for s in rainbow-clock hand-mirror rps; do
   if [ ! -f /etc/systemd/system/$s.service ] && [ -f "$USER_HOME/rainbow-clock/$s.service" ]; then
     sed "s|/home/USER|$USER_HOME|g" "$USER_HOME/rainbow-clock/$s.service" \
       > /etc/systemd/system/$s.service

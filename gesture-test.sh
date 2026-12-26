@@ -8,7 +8,7 @@ cd "$(dirname "$0")" || exit 1
 user=${SUDO_USER:-root}
 home=$(getent passwd "$user" | cut -d: -f6)
 was=
-for s in evil-eyes hand-mirror snow-clock; do systemctl is-active -q "$s" && was="$was $s"; done
+for s in evil-eyes hand-mirror rps snow-clock; do systemctl is-active -q "$s" && was="$was $s"; done
 trap '[ -n "$was" ] && systemctl start $was; echo "Started again:$was"' EXIT
 trap : INT
 trap 'exit 1' HUP TERM

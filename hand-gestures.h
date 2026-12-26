@@ -47,6 +47,7 @@ struct Reading {
   struct Check { const char *name; float value; const char *need; bool ok; };
   float palm = 0, sure = 0;          // confidence of the two models, 0..1
   bool has_points = false;
+  float reach[4] = {};               // index to little finger, see Seen
   cv::Point2f points[21];            // landmarks, in picture pixels
   std::vector<Check> checks;         // the rules for a thumb up or down
 };
@@ -87,6 +88,9 @@ class HandReader {
     Pose pose;
     cv::Point2f points[21];
     std::string details;  // the measurements behind the pose
+    // Index to little finger: tip to wrist against middle joint to wrist, above
+    // about 1.1 when stretched and below when folded.
+    float reach[4] = {};
   };
   std::vector<Seen> Follow(const cv::Mat &rgb, bool search) {
     std::vector<Seen> seen;
@@ -111,6 +115,7 @@ class HandReader {
       if (known && known->missed == 0) now.speed = Middle(last_palm_) - Middle(known->palm);
       tracks.push_back(now);
       seen.push_back({id, pose, {}, details_});
+      std::copy(reading_.reach, reading_.reach + 4, seen.back().reach);
       std::copy(reading_.points, reading_.points + 21, seen.back().points);
       return true;
     };
@@ -285,6 +290,7 @@ class HandReader {
     float reaches[4];
     for (int base : {5, 9, 13, 17}) {
       const float reach = dist(base + 3, 0) / std::max(1e-6f, dist(base + 1, 0));
+      reading_.reach[finger] = reach;
       reaches[finger++] = reach;
       if (reach > 1.2f) ++open;
       if (reach < 1.1f) ++curled;
