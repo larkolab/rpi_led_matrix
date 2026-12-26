@@ -6,7 +6,7 @@
 [ "$EUID" = 0 ] || exec sudo "$(realpath "$0")" "$@"
 cd "$(dirname "$0")" || exit 1
 was=
-for s in evil-eyes snow-clock fire-clock rainbow-clock matrix-waterfall-clock matrix-waterfall; do
+for s in evil-eyes hand-mirror snow-clock fire-clock rainbow-clock matrix-waterfall-clock matrix-waterfall; do
   systemctl is-active -q "$s" && was="$was $s"
 done
 trap '[ -n "$was" ] && systemctl start $was; echo "Started again:$was"' EXIT

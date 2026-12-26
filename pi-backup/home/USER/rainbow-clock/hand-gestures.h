@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -70,8 +71,117 @@ class HandReader {
     return true;
   }
 
+  // The most obvious hand in the picture.
   Pose Read(const cv::Mat &rgb) {
     reading_ = Reading();
+    const std::vector<Palm> palms = FindPalms(rgb, 1, 0.5f);
+    return palms.empty() ? Pose::kNoHand : ReadHand(rgb, palms[0]);
+  }
+
+  // Follows up to two hands. Known ones are looked for around their last place,
+  // which is about three times as fast as finding them; `search` also looks for
+  // a second hand while one is known.
+  struct Seen {
+    int id;  // stays the same while the hand is followed
+    Pose pose;
+    cv::Point2f points[21];
+  };
+  std::vector<Seen> Follow(const cv::Mat &rgb, bool search) {
+    std::vector<Seen> seen;
+    std::vector<Track> tracks;
+    search_log_.clear();
+    auto taken = [&](const Palm &p) {  // is this one of the hands already seen?
+      for (const Track &t : tracks)
+        if (cv::norm(Middle(p) - Middle(t.palm)) < 0.6 * cv::norm(t.palm[2] - t.palm[0])) return true;
+      return false;
+    };
+    std::vector<Track> lost;
+    auto look = [&](const Palm &p, const Track *known) {
+      const Pose pose = ReadHand(rgb, p, known ? 0.5f : 0.7f);
+      if (!found_ || taken(last_palm_)) return false;
+      if (!known)  // a hand lost a moment ago keeps its number
+        for (const Track &t : lost)
+          if (cv::norm(Middle(t.palm) - Middle(last_palm_)) < 3 * cv::norm(t.palm[2] - t.palm[0]) &&
+              (tracks.empty() || tracks[0].id != t.id))
+            known = &t;
+      const int id = known ? known->id : next_id_++;
+      Track now = {id, last_palm_, {}, 0};
+      if (known && known->missed == 0) now.speed = Middle(last_palm_) - Middle(known->palm);
+      tracks.push_back(now);
+      seen.push_back({id, pose, {}});
+      std::copy(reading_.points, reading_.points + 21, seen.back().points);
+      return true;
+    };
+    reading_ = Reading();
+    for (const Track &t : tracks_) {
+      if (t.missed == 0) {
+        // Where it should be now if it kept moving; if it stopped, where it was.
+        Palm ahead = t.palm;
+        for (cv::Point2f &p : ahead) p += t.speed;
+        if (look(ahead, &t)) continue;
+        if (cv::norm(t.speed) > 0.3 * cv::norm(t.palm[2] - t.palm[0]) && look(t.palm, &t)) continue;
+      }
+      if (t.missed < 6) {
+        lost.push_back(t);
+        ++lost.back().missed;
+      }
+    }
+    search = search || !lost.empty();
+    if (tracks.empty() || (search && tracks.size() < 2))
+      // Unsure palms are fine here: the landmark model has the last word.
+      for (const Palm &p : FindPalms(rgb, 4, 0.25f)) {
+        char b[80];
+        const cv::Point2f m = Middle(p);
+        const bool known = taken(p);
+        const size_t before = tracks.size();
+        if (!known && before < 2) look(p, nullptr);
+        snprintf(b, sizeof(b), " [%.0f,%.0f size %.0f: %s, sure %.0f%%]", m.x, m.y,
+                 cv::norm(p[2] - p[0]), known ? "known" : tracks.size() > before ? "new" : "refused",
+                 known ? 0.0f : 100 * reading_.sure);
+        search_log_ += b;
+      }
+    tracks_ = tracks;
+    for (const Track &l : lost)  // not found again: keep looking for a while
+      if (tracks_.size() < 2 &&
+          std::none_of(tracks.begin(), tracks.end(), [&](const Track &t) { return t.id == l.id; }))
+        tracks_.push_back(l);
+    return seen;
+  }
+
+  // Two hands making a heart: thumb tips together at the bottom, index (or
+  // middle) finger tips together at the top, knuckles apart. The measurements,
+  // in palm lengths, go to `log`.
+  static bool IsHeart(const Seen &a, const Seen &b, char *log, size_t size) {
+    auto dist = [](cv::Point2f p, cv::Point2f q) { return float(cv::norm(p - q)); };
+    const cv::Point2f *p = a.points, *q = b.points;
+    const float palm = std::max(1.0f, (dist(p[0], p[9]) + dist(q[0], q[9])) / 2);
+    const float thumbs = dist(p[4], q[4]) / palm;
+    const float tips = std::min(dist(p[8], q[8]), dist(p[12], q[12])) / palm;
+    const float apart = dist(p[5], q[5]) / palm;
+    const float tall = ((p[4].y + q[4].y) - (p[8].y + q[8].y)) / 2 / palm;
+    snprintf(log, size, "thumbs %.2f, finger tips %.2f, knuckles %.2f, height %.2f", thumbs, tips,
+             apart, tall);
+    return thumbs < 0.8f && tips < 0.8f && apart > 0.7f && tall > 0.4f;
+  }
+
+  // The measurements behind the last pose, for the verbose log.
+  const char *details() const { return details_; }
+  const Reading &reading() const { return reading_; }
+  // The palms considered by the last Follow(), if it searched.
+  const std::string &search_log() const { return search_log_; }
+
+ private:
+  typedef std::array<cv::Point2f, 7> Palm;  // wrist, base of each finger, thumb
+  struct Track {
+    int id;
+    Palm palm;
+    cv::Point2f speed;  // since the look before
+    int missed;         // looks since it was last seen
+  };
+  static cv::Point2f Middle(const Palm &p) { return (p[0] + p[1] + p[2] + p[3] + p[4]) * 0.2f; }
+
+  // The best palms in the picture, most certain first.
+  std::vector<Palm> FindPalms(const cv::Mat &rgb, size_t max, float least) {
     // 1. Palm detection on the picture padded to a square.
     const int side = std::max(rgb.cols, rgb.rows);
     const int pad_x = (side - rgb.cols) / 2, pad_y = (side - rgb.rows) / 2;
@@ -80,34 +190,45 @@ class HandReader {
                        side - rgb.cols - pad_x, cv::BORDER_CONSTANT);
     cv::resize(square, in, cv::Size(192, 192));
     std::vector<cv::Mat> out;
+    std::vector<Palm> palms;
     Forward(palm_, in, &out);
     const float *boxes = nullptr, *scores = nullptr;
     for (const cv::Mat &m : out)
       (m.total() == anchors_.size() ? scores : boxes) = m.ptr<float>();
-    if (!boxes || !scores) return Pose::kNoHand;
+    if (!boxes || !scores) return palms;
 
-    size_t best = 0;
-    for (size_t i = 1; i < anchors_.size(); ++i)
-      if (scores[i] > scores[best]) best = i;
-    reading_.palm = 1 / (1 + expf(-scores[best]));
+    std::vector<int> order(anchors_.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::partial_sort(order.begin(), order.begin() + 400, order.end(),
+                      [&](int a, int b) { return scores[a] > scores[b]; });
+    reading_.palm = 1 / (1 + expf(-scores[order[0]]));
     snprintf(details_, sizeof(details_), "palm %.0f%%", 100 * reading_.palm);
-    if (scores[best] < 0.0f) return Pose::kNoHand;  // logit: probability < 0.5
+    for (int n = 0; n < 400 && palms.size() < max; ++n) {
+      const int i = order[n];
+      if (1 / (1 + expf(-scores[i])) < least) break;
+      const float *d = boxes + i * 18;
+      Palm palm;  // in picture pixels
+      for (int k = 0; k < 7; ++k)
+        palm[k] = {(d[4 + 2 * k] / 192 + anchors_[i].x) * side - pad_x,
+                   (d[5 + 2 * k] / 192 + anchors_[i].y) * side - pad_y};
+      bool same = false;  // several anchors see each palm
+      for (const Palm &p : palms)
+        same = same || cv::norm(Middle(p) - Middle(palm)) < 0.6 * cv::norm(p[2] - p[0]);
+      if (!same) palms.push_back(palm);
+    }
+    return palms;
+  }
 
-    // Wrist (point 0) and base of the middle finger (point 2), then all seven
-    // palm points, in picture pixels.
-    const float *d = boxes + best * 18;
-    cv::Point2f palm[7];
-    for (int i = 0; i < 7; ++i)
-      palm[i] = {(d[4 + 2 * i] / 192 + anchors_[best].x) * side - pad_x,
-                 (d[5 + 2 * i] / 192 + anchors_[best].y) * side - pad_y};
-
+  Pose ReadHand(const cv::Mat &rgb, const Palm &palm, float least = 0.7f) {
+    found_ = false;
     // 2. A square around the hand, turned so that the fingers' base is above
     //    the wrist, resized to 224x224.
     const cv::Point2f axis = palm[2] - palm[0];
     const float angle = atan2f(axis.x, -axis.y);  // 0 = already upright
     const float c = cosf(angle), s = sinf(angle);
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-    for (const cv::Point2f &p : palm) {  // bounds in the upright frame
+    for (int i = 0; i < 7; ++i) {  // bounds in the upright frame
+      const cv::Point2f p = palm[i];
       const float u = c * p.x + s * p.y, v = -s * p.x + c * p.y;
       x0 = std::min(x0, u); x1 = std::max(x1, u);
       y0 = std::min(y0, v); y1 = std::max(y1, v);
@@ -116,6 +237,8 @@ class HandReader {
     const float size = 3.0f * std::max(x1 - x0, y1 - y0);
     if (size < 8) return Pose::kNoHand;
     const float k = 224 / size;
+    cv::Mat in;
+    std::vector<cv::Mat> out;
     const cv::Matx23f to_crop(k * c, k * s, k * (size / 2 - u),
                               -k * s, k * c, k * (size / 2 - v));
     cv::warpAffine(rgb, in, to_crop, cv::Size(224, 224));
@@ -126,7 +249,7 @@ class HandReader {
     snprintf(details_, sizeof(details_), "palm %.0f%%, landmarks only %.0f%% sure",
              100 * reading_.palm, 100 * out[1].ptr<float>()[0]);
     reading_.sure = out[1].ptr<float>()[0];
-    if (reading_.sure < 0.7f) return Pose::kNoHand;
+    if (reading_.sure < least) return Pose::kNoHand;
     const float *screen = out[0].ptr<float>(), *world = out[3].ptr<float>();
     cv::Point3f p[21];
     cv::Point2f q[21];  // back in picture orientation: y grows downwards
@@ -137,14 +260,12 @@ class HandReader {
       q[i] = reading_.points[i] = {c * cu - s * cv, s * cu + c * cv};
     }
     reading_.has_points = true;
+    static const int kPalm[7] = {0, 5, 9, 13, 17, 1, 2};  // as the palm detector gives them
+    for (int i = 0; i < 7; ++i) last_palm_[i] = q[kPalm[i]];
+    found_ = true;
     return Classify(p, q);
   }
 
-  // The measurements behind the last pose, for the verbose log.
-  const char *details() const { return details_; }
-  const Reading &reading() const { return reading_; }
-
- private:
   static void Forward(cv::dnn::Net &net, const cv::Mat &rgb, std::vector<cv::Mat> *out) {
     // Both models take 1 x height x width x 3, values 0..1.
     cv::Mat f;
@@ -192,6 +313,11 @@ class HandReader {
   }
 
   Reading reading_;
+  bool found_ = false;  // did ReadHand() see a hand, and where
+  Palm last_palm_;
+  std::vector<Track> tracks_;
+  int next_id_ = 0;
+  std::string search_log_;
   char details_[160] = "";
   cv::dnn::Net palm_, hand_;
   std::vector<cv::Point2f> anchors_;
@@ -236,6 +362,11 @@ class GestureDetector {
 
   // Called after every look, from the camera thread. Set it before Start().
   std::function<void(const cv::Mat &rgb, const Reading &, Pose, Gesture)> on_look;
+
+  // Follow up to two hands as fast as possible, for as long as they are in view.
+  // Set both before Start().
+  bool follow = false;
+  std::function<void(const std::vector<HandReader::Seen> &, Gesture)> on_hands;
 
   bool ended() const { return ended_; }  // the camera stopped
   // The gesture seen since the last call, if any.
@@ -299,11 +430,13 @@ class GestureDetector {
     // Looking for hands loads the memory shared with the core that refreshes the
     // panel, which shows as flashing lines. So: one core, a few looks per
     // second, and only while something moves.
-    const double period = verbose_ > 1 ? 0 : 0.33;
+    const double period = verbose_ > 1 || follow ? 0 : 0.33;
     cv::setNumThreads(1);
     std::vector<uint8_t> frame(640 * 480 * 3 / 2);
     cv::Mat rgb;
     const double started = Now();
+    double searched_at = 0;
+    std::vector<HandReader::Seen> hands;
     long seen_no = 0;
     Pose last = Pose::kNoHand, latched = Pose::kNoHand;
     double open_at = -100, thumb_at = -100, quiet_until = 0,
@@ -313,7 +446,7 @@ class GestureDetector {
       {
         std::unique_lock<std::mutex> l(mu_);
         cv_.wait(l, [&] {
-          return frame_no_ != seen_no && (verbose_ > 1 || Now() - moved_at_ < 2);
+          return frame_no_ != seen_no && (verbose_ > 1 || Now() - moved_at_ < 2 || (follow && last != Pose::kNoHand));
         });
         seen_no = frame_no_;
         frame.swap(latest_);
@@ -324,14 +457,24 @@ class GestureDetector {
       cv::cvtColor(yuv, rgb, cv::COLOR_YUV2RGB_I420);
       Pose pose = Pose::kNoHand;
       try {
-        pose = reader_.Read(rgb);
+        if (follow) {
+          const bool search = look_at - searched_at > 1;  // for a second hand
+          if (search) searched_at = look_at;
+          hands = reader_.Follow(rgb, search);
+          if (verbose_ && !reader_.search_log().empty())
+            fprintf(stderr, "search: %zu hand(s);%s\n", hands.size(), reader_.search_log().c_str());
+          for (const HandReader::Seen &h : hands)
+            if (pose != Pose::kOpen) pose = h.pose;
+        } else {
+          pose = reader_.Read(rgb);
+        }
       } catch (const cv::Exception &e) {
         fprintf(stderr, "hand model failed: %s\n", e.what());
         return;
       }
       const double now = Now();
       const bool idle_log = verbose_ > 1 && now - logged_at >= 1;
-      if (verbose_ && (pose != Pose::kNoHand || idle_log)) {
+      if (verbose_ && !follow && (pose != Pose::kNoHand || idle_log)) {
         logged_at = now;
         fprintf(stderr, "%6.1f  seen: %-10s (%s)%s\n", now - started, PoseName(pose),
                 reader_.details(), now - waving_at < 1.5 ? " [moving]" : "");
@@ -359,6 +502,7 @@ class GestureDetector {
       } else {
         g = Gesture::kNone;
       }
+      if (on_hands) on_hands(hands, g);
       if (on_look) on_look(rgb, reader_.reading(), pose, g);
       const double rest = look_at + period - Now();
       if (rest > 0) usleep(useconds_t(rest * 1e6));

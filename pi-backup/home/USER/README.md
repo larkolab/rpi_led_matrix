@@ -26,11 +26,12 @@ The commands below do the same from a terminal.
 | `matrix-waterfall` | The same waterfall, without the clock | same as above |
 | `rainbow-clock` | Simple rainbow-gradient clock with the date | nothing extra |
 | `evil-eyes` | Glowing demon eyes that wake up and follow your face (see [Evil eyes](#evil-eyes)) | the Pi camera |
+| `hand-mirror` | The skeleton of your hand (or both, half the panel each), live: thumb up turns it green, thumb down red, a wave rainbow, and two hands making a heart show a big beating one. Hold your hand 40 to 80 cm from the camera | the Pi camera |
 
 ## What is running now?
 
 ```sh
-for s in fire-clock snow-clock rainbow-clock evil-eyes matrix-waterfall-clock matrix-waterfall; do
+for s in fire-clock snow-clock rainbow-clock evil-eyes hand-mirror matrix-waterfall-clock matrix-waterfall; do
   echo "$s: $(systemctl is-enabled $s) / $(systemctl is-active $s)"
 done
 ```
