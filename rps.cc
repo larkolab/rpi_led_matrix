@@ -3,7 +3,8 @@
 //
 // Show a hand to start. After 3, 2, 1, GO! your hand (left) meets the
 // skeleton's (right). It picks its move before looking at yours. The first to
-// reach 5 points wins the match.
+// reach 5 points wins the match. Between matches it is a clock made of bones,
+// with a skull for every 0.
 //
 // Finding the hand: see hand-gestures.h.
 //
@@ -19,6 +20,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <algorithm>
 #include <mutex>
@@ -98,6 +100,157 @@ static void Text(Frame *f, float x, float y, int scale, const char *s, Px c, flo
 static void Centred(Frame *f, float cx, float y, int scale, const char *s, Px c, float alpha = 1) {
   Text(f, cx - TextWidth(s, scale) / 2.0f + 0.01f, y, scale, s, c, alpha);
 }
+
+// --- The clock of bones, shown between matches ----------------------------------------
+
+// The 0. The jaw (last 5 rows) moves on its own.
+static const char *kZero[] = {
+    "...#######...",
+    "..#########..",
+    ".###########.",
+    "#############",
+    "#############",
+    "#############",
+    "#############",
+    "##...###...##",
+    "#.....#.....#",
+    "#..e..#..e..#",
+    "#.....#.....#",
+    "##...###...##",
+    "######.######",
+    ".####...####.",
+    "..#########..",
+    "..#########..",
+    "..#.#.#.#.#..",
+    "..#.#.#.#.#..",
+    ".............",
+    "..#.#.#.#.#..",
+    ".##.#.#.#.##.",
+    ".###########.",
+    "..#########..",
+    "...#######...",
+};
+static const int kZeroRows = 24, kJawRow = 19;
+
+class BoneClock {
+ public:
+  // Lets every digit fall into place again.
+  void Restart() { std::fill(shown_, shown_ + 4, ' '); }
+
+  void Draw(Frame *f, double t) {
+    const time_t now = time(nullptr);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char text[16];
+    snprintf(text, sizeof(text), "%02d%02d", tm.tm_hour, tm.tm_min);
+    static const int kLeft[4] = {1, 15, 36, 50};
+    for (int i = 0; i < 4; ++i) {
+      if (text[i] != shown_[i]) {
+        before_[i] = shown_[i];
+        shown_[i] = text[i];
+        changed_[i] = t;
+      }
+      const float age = float(t - changed_[i]);
+      if (age < 1.2f) Digit(f, before_[i], kLeft[i], i, age, true, t);
+      Digit(f, shown_[i], kLeft[i], i, age - 0.45f, false, t);
+    }
+    // Two red eyes blink between the hours and the minutes
+    const float glow = 0.35f + 0.65f * (0.5f + 0.5f * cosf(t * 6.2832));
+    for (int y : {11, 19})
+      for (int k = 0; k < 4; ++k) f->Put(31 + k % 2, y + k / 2, {255, 20, 0}, glow);
+  }
+
+ private:
+  // Where a piece is: moved by dy, dx and turned around its own centre.
+  struct Place { float dx, dy, turn; };
+
+  // age: seconds since the piece started to fall away (out) or into place.
+  static Place Fall(float age, int seed, bool out) {
+    const float a = sinf(seed * 12.9898f) * 43758.547f, r = a - floorf(a);  // 0..1
+    if (out) {
+      const float u = std::max(0.0f, age - 0.25f * r);
+      return {(r - 0.5f) * 16 * u, 70 * u * u - 8 * u, (r - 0.5f) * 14 * u};
+    }
+    const float u = age - 0.35f * r, land = 0.45f;
+    if (u < land) return {0, -36 * (1 - std::max(0.0f, u) * std::max(0.0f, u) / (land * land)), 0};
+    const float v = (u - land) / 0.25f;  // one small bounce
+    return {0, v < 1 ? -10 * v * (1 - v) : 0, 0};
+  }
+
+  // Paints look(u, v), given from the centre of the piece, u to the right.
+  template <class Look>
+  static void Piece(Frame *f, cv::Point2f at, float reach, Place p, Look look) {
+    at += cv::Point2f(p.dx, p.dy);
+    const float c = cosf(p.turn), s = sinf(p.turn);
+    for (int y = std::max(0, int(at.y - reach)); y <= std::min(H - 1, int(at.y + reach) + 1); ++y)
+      for (int x = std::max(0, int(at.x - reach)); x <= std::min(W - 1, int(at.x + reach) + 1); ++x) {
+        Px sum = {0, 0, 0};
+        int in = 0;
+        for (int k = 0; k < 4; ++k) {
+          const float dx = x + (k % 2 - 0.5f) / 2 - at.x, dy = y + (k / 2 - 0.5f) / 2 - at.y;
+          Px col;
+          if (!look(c * dx + s * dy, c * dy - s * dx, &col)) continue;
+          sum = {sum.r + col.r, sum.g + col.g, sum.b + col.b};
+          ++in;
+        }
+        if (in) f->Put(x, y, {sum.r / in, sum.g / in, sum.b / in}, in / 4.0f);
+      }
+  }
+
+  // A bone of the given length, two knobs at each end.
+  static void Bone(Frame *f, cv::Point2f at, int length, bool upright, Place p) {
+    const float half = (length - 1) / 2.0f;
+    Piece(f, at, half + 3, p, [=](float u, float v, Px *col) {
+      const float along = upright ? v : u;
+      const int across = abs(int(lroundf(upright ? u : v))), end = lroundf(half - fabsf(along));
+      if (end < 0 || across > 1 || (end == 0 && across == 0) || (end > 1 && across > 0)) return false;
+      *col = end > 1 ? Px{190, 172, 130} : Px{240, 230, 200};
+      return true;
+    });
+  }
+
+  static void Skull(Frame *f, int left, int seed, Place p, double t) {
+    // Now and then it looks aside, and its teeth chatter
+    const double w = t / 5 + seed * 0.37, k = w - floor(w);
+    const int look = k > 0.55 && k < 0.7 ? 1 : k > 0.75 && k < 0.9 ? -1 : 0;
+    const int jaw = k < 0.2 ? int(k * 40) % 2 : 0;
+    Piece(f, {left + 6.0f, 15}, 18, p, [=](float u, float v, Px *col) {
+      const int x = lroundf(u) + 6, y = lroundf(v + 11);
+      if (x < 0 || x > 12 || y < 0) return false;
+      char ch = '.';
+      if (y < kJawRow) ch = kZero[y][x];
+      if (y - jaw >= kJawRow && y - jaw < kZeroRows) ch = kZero[y - jaw][x];
+      if (y > 7 && y < 11 && ch != '#') {  // the pupils
+        const int e = x - look;
+        ch = y == 9 && (e == 3 || e == 9) ? 'e' : '.';
+      }
+      if (ch == '.') return false;
+      *col = ch == 'e' ? Px{255, 20, 0} : Px{225, 215, 185};
+      return true;
+    });
+  }
+
+  static void Digit(Frame *f, char c, int left, int place, float age, bool out, double t) {
+    if (c < '0' || c > '9') return;
+    if (c == '0') {
+      Skull(f, left, place, Fall(age, place + 1, out), t);
+      return;
+    }
+    // Bones: top, top left, top right, middle, bottom left, bottom right, bottom
+    static const uint8_t kBones[10] = {0,         0b0010010, 0b1011101, 0b1011011, 0b0111010,
+                                       0b1101011, 0b1101111, 0b1010010, 0b1111111, 0b1111011};
+    static const struct { float x, y; bool upright; } kAt[7] = {
+        {6, 4, false}, {1, 9.5f, true},   {11, 9.5f, true}, {6, 15, false},
+        {1, 20.5f, true}, {11, 20.5f, true}, {6, 26, false}};
+    for (int b = 0; b < 7; ++b)
+      if (kBones[c - '0'] >> (6 - b) & 1)
+        Bone(f, {left + (c == '1' ? 6 : kAt[b].x), kAt[b].y}, kAt[b].upright ? 10 : 7, kAt[b].upright,
+             Fall(age, place * 7 + b + 5, out));
+  }
+
+  char shown_[4] = {' ', ' ', ' ', ' '}, before_[4] = {' ', ' ', ' ', ' '};
+  double changed_[4] = {};
+};
 
 // --- Main ----------------------------------------------------------------------------
 
@@ -208,11 +361,13 @@ int main(int argc, char *argv[]) {
   int mine = 0, theirs = 0, result = 0, unclear = 0;
   Move my_move = Move::kNone, their_move = Move::kRock, demo_move = Move::kRock;
   Hand my_hand = WavingHand(0);
+  BoneClock bone_clock;
   bool stamped = false;  // has the result of this reveal been shown?
   auto go_to = [&](Phase p, double t) {
     phase = p;
     phase_at = t;
     stamped = false;
+    if (p == Phase::kIdle) bone_clock.Restart();
   };
 
   while (!interrupted) {
@@ -338,14 +493,9 @@ int main(int argc, char *argv[]) {
     };
 
     switch (phase) {
-      case Phase::kIdle: {  // the skeleton shows the three moves, and waits
-        const Move m = Move(1 + int(t / 1.1) % 3);
-        const Hand h = MoveHand(m, t);
-        their_fit.Update(h, nullptr, dt, 0, 32);
-        DrawHand(&frame, their_fit, h, Pose::kOther, 0, t, 0.75f, kBones);
-        skull(48, 27, 0.18f * sinf(t * 1.5), 0.6f + 0.6f * std::max(0.0f, sinf(t * 5)), 0.8f);
+      case Phase::kIdle:
+        bone_clock.Draw(&frame, t);
         break;
-      }
       case Phase::kCount: {
         small_scores();
         const float k = fmodf(p, kBeat) / kBeat;  // the head nods on each beat

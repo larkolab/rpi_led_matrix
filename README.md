@@ -38,7 +38,7 @@ These are needed for every program on this panel:
 | `evil-eyes.service` | systemd unit for the eyes (installed, not enabled) |
 | `hand-mirror.cc` | Draws the skeleton of one or two hands the camera sees, live: green with an arrow for a thumb up, red for a thumb down, rainbow for a wave, a beating heart for two hands making one, a flower for a middle finger, a headbanging skeleton for the horns. Same needs as the snow clock's gestures. |
 | `hand-mirror.service` | systemd unit for the hand mirror (installed by `web/install.sh`) |
-| `rps.cc` | Rock, paper, scissors against a skeleton, played with your hand in front of the camera, first to 5 points |
+| `rps.cc` | Rock, paper, scissors against a skeleton, played with your hand in front of the camera, first to 5 points. Between matches: a clock made of bones |
 | `rps.service` | systemd unit for the game (installed by `web/install.sh`) |
 | `hand-draw.h` | Drawing hands and skulls, shared by `hand-mirror` and `rps` |
 | `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. |

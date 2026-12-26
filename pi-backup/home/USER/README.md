@@ -27,7 +27,7 @@ The commands below do the same from a terminal.
 | `rainbow-clock` | Simple rainbow-gradient clock with the date | nothing extra |
 | `evil-eyes` | Glowing demon eyes that wake up and follow your face (see [Evil eyes](#evil-eyes)) | the Pi camera |
 | `hand-mirror` | The skeleton of your hand (or both, half the panel each), live: thumb up turns it green, thumb down red, a wave rainbow, and two hands making a heart show a big beating one. A middle finger grows into a flower, and the horns (index and little finger up) call a headbanging skeleton. Hold your hand 40 to 80 cm from the camera | the Pi camera |
-| `rps` | Rock, paper, scissors against a skeleton. Show a hand to start, play on GO!, first to 5 points | the Pi camera |
+| `rps` | Rock, paper, scissors against a skeleton. Show a hand to start, play on GO!, first to 5 points. Between matches it is a clock made of bones, with skulls for the zeros | the Pi camera |
 
 ## What is running now?
 

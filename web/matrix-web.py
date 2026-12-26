@@ -128,7 +128,7 @@ APPS = [
          ]),
     dict(id="rps", name="Rock paper scissors", kind="clock", binary="rps",
          brightness=40, fixed=["--led-pwm-bits=9"],
-         help="Play rock, paper, scissors against a skeleton, with your hand in front of the camera.",
+         help="Play rock, paper, scissors against a skeleton, with your hand in front of the camera. Between matches it is a clock made of bones.",
          options=[
              opt("w", "Points to win a match", "int", 5, min=1, max=9),
              opt("R", "Camera mounted upside down", "select", "1", choices=["1", "0"],
