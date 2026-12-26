@@ -27,12 +27,15 @@ These are needed for every program on this panel:
 | File | What it is |
 |---|---|
 | `fire.cc` | Fire effect, with the burning clock, explosions and colour themes. |
-| `snow-clock.cc` | Christmas clock: falling snow that settles on the digits, a small fireplace, a twinkling tree, a snowman, Santa's sleigh every 15 minutes (wave at the camera to make it crash). Runs at boot. |
+| `snow-clock.cc` | Christmas clock: falling snow that settles on the digits, a small fireplace, a twinkling tree, a snowman, Santa's sleigh every 15 minutes. Hand gestures through the camera: thumb down crashes Santa, a wave raises a gust, thumb up gives the reindeer rainbow gas. Needs `libopencv-dnn-dev` and `./get-models.sh`. Runs at boot. |
+| `hand-gestures.h` | Thumb up, thumb down and wave detection (OpenCV dnn) |
+| `gesture-test.sh`, `gesture-test.cc`, `gesture-view.h` | Shows live what the camera detects, to tune the gestures. For the visual page: `ssh -t -L 8090:127.0.0.1:8090 USER@<pi-address> rainbow-clock/gesture-test.sh -p 8090`, then open <http://localhost:8090> |
+| `get-models.sh` | Downloads the two hand models into `models/` |
 | `snow-clock.service` | systemd unit for the snow clock (`/home/USER/` placeholder, as for the others) |
 | `evil-eyes.cc` | Two glowing demon eyes with slit pupils that sleep, wake up when the Pi camera sees a face (OpenCV Haar cascade), follow it around and squint when it comes close. Needs `libopencv-objdetect-dev opencv-data`. |
 | `evil-eyes.service` | systemd unit for the eyes (installed, not enabled) |
 | `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. |
-| `Makefile` | Builds the four programs against `../rpi-rgb-led-matrix` (and OpenCV for `evil-eyes`) |
+| `Makefile` | Builds the four programs against `../rpi-rgb-led-matrix` (and OpenCV for `evil-eyes` and `snow-clock`) |
 | `fire-clock.service` | systemd unit for the fire clock (installed, not enabled) |
 | `rainbow-clock.service` | systemd unit for the rainbow clock (installed by `web/install.sh`) |
 | `web/` | Web page on port 8080 to choose the boot app, start/stop apps and set their options (see below) |

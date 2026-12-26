@@ -5,3 +5,5 @@
 *.o
 /snow-clock
 /evil-eyes
+models/
+/gesture-test

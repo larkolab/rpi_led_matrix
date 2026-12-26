@@ -94,16 +94,21 @@ A Christmas night scene around the clock (`~/rainbow-clock/snow-clock`, service 
 | :00, :10, :20, :30, :40, :50 | The gust blows the snowman apart (the carrot and hat fly too) and a new one starts |
 | :00, :15, :30, :45 | Santa's sleigh crosses the sky behind the clock, with Rudolph's glowing nose and a trail of gold sparkles |
 | 1 sleigh in 4, at random | The sleigh dives into the fireplace instead and explodes, the fire flares up, and a tiny Santa on fire runs off to the right along the snowbank |
-| When you wave at the camera | Santa comes right away and crashes into the fire (a sleigh already flying dives from where it is). At most once every 10 s |
+| Thumb down to the camera | Santa comes right away and crashes into the fire (a sleigh already flying dives from where it is) |
+| Wave (open hand) | A burst of wind: snow is stripped off everything and torn off the snowbank, the flames and the tree bend over |
+| Thumb up | The reindeer get gas: "PRRT!", a loop-the-loop on a rainbow, and off they go |
 
 **Options** (`~/rainbow-clock/snow-clock -h` for the full list)
 
 | Option | Effect | Default |
 |---|---|---|
 | `-K <0..1>` | chance that a sleigh crashes into the fire | `0.25` |
-| `-M` | wave detection with the Pi camera (on in the service) | off |
-| `-T <fraction>` | part of the picture that must move to count as a wave; raise it if people walking by set it off | `0.08` |
-| `-v` | print the motion level every second, to tune `-T`: see it with `journalctl -u snow-clock -f` | off |
+| `-M` | react to hands in front of the Pi camera (on in the service) | off |
+| `-R <0\|1>` | the camera is mounted upside down; thumb up and down are swapped if this is wrong | `1` |
+| `-m <dir>` | folder with the hand models (`./get-models.sh` downloads them) | `models` |
+| `-E <seconds>` | demo: play the three reactions in turn, no camera needed | off |
+| `-T <fraction>` | part of the picture that must move to count as a wave | `0.02` |
+| `-v` | print the motion level and what the camera sees: `journalctl -u snow-clock -f` | off |
 | `-S <seconds>` | snowman build time before it is blown away | `600` |
 | `-n <0.2..3>` | amount of snow | `1` |
 | `-w <0..2>` | wind strength | `1` |
@@ -113,7 +118,7 @@ A Christmas night scene around the clock (`~/rainbow-clock/snow-clock`, service 
 
 To change an option for good, edit the `ExecStart` line in `/etc/systemd/system/snow-clock.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart snow-clock`.
 
-Wave detection reacts to movement, not to the waving shape itself: bringing a hand close to the camera is enough. It runs the camera through `rpicam-vid` at 320×240. If the camera is unplugged, the clock just runs without it.
+Gestures: hold your hand up to the camera, up to about an arm or two away, with the thumb clearly up or down, for half a second. One reaction at most every 6 s, and a thumb that stays up counts once. A wave is an open hand plus movement. The hand is found by the MediaPipe palm and landmark models (from the OpenCV model zoo) run with OpenCV, about 3 times a second on one core, only while something is moving: it disturbs the panel's refresh a little (faint flashing lines). It needs `libopencv-dnn-dev` to build. If the camera or the models are missing, the clock just runs without gestures.
 
 The service also uses `--led-pwm-bits=9`. Keep it: the dim night sky otherwise shows faint lines flashing on the panel.
 
@@ -124,6 +129,7 @@ sudo systemctl stop snow-clock
 cd ~/rainbow-clock
 F="--led-rows=32 --led-cols=64 --led-gpio-mapping=adafruit-hat --led-slowdown-gpio=4 --led-brightness=40 --led-pixel-mapper=Rotate:180 --led-rgb-sequence=RBG --led-pwm-bits=9"
 sudo ./snow-clock -D 10 -K 1 $F    # a sleigh crash every 10 s
+sudo ./snow-clock -E 6 $F         # the three gesture reactions in turn
 sudo ./snow-clock -S 40 $F         # a snowman built and blown away every 40 s
 sudo ./snow-clock -D 15 $F         # a gust and a sleigh every 15 s
 sudo systemctl start snow-clock    # back to normal
