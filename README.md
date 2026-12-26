@@ -36,7 +36,7 @@ These are needed for every program on this panel:
 | `eyes-view.sh`, `eyes-view.h` | Runs the eyes with a web page showing what the camera sees and why they react: `ssh -t -L 8090:127.0.0.1:8090 USER@<pi-address> rainbow-clock/eyes-view.sh`, then open <http://localhost:8090> |
 | `view-server.h` | The small web server shared by both viewers (127.0.0.1 only) |
 | `evil-eyes.service` | systemd unit for the eyes (installed, not enabled) |
-| `hand-mirror.cc` | Draws the skeleton of one or two hands the camera sees, live: green with an arrow for a thumb up, red for a thumb down, rainbow for a wave, a beating heart for two hands making one. Same needs as the snow clock's gestures. |
+| `hand-mirror.cc` | Draws the skeleton of one or two hands the camera sees, live: green with an arrow for a thumb up, red for a thumb down, rainbow for a wave, a beating heart for two hands making one, a flower for a middle finger, a headbanging skeleton for the horns. Same needs as the snow clock's gestures. |
 | `hand-mirror.service` | systemd unit for the hand mirror (installed by `web/install.sh`) |
 | `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. |
 | `Makefile` | Builds the programs against `../rpi-rgb-led-matrix` (and OpenCV for those that use the camera) |

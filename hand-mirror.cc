@@ -5,7 +5,8 @@
 // get half of it each). A thumb
 // up turns it green with an arrow and rising sparks, a thumb down red with
 // falling ones, and a wave makes rainbow colours run through the fingers. Two
-// hands making a heart get a big beating one. When
+// hands making a heart get a big beating one. A rude middle finger grows into a
+// flower, and the sign of the horns calls a headbanging skeleton. When
 // there is no hand, a dim one waves to invite you.
 //
 // Finding the hand: see hand-gestures.h.
@@ -72,6 +73,14 @@ class Frame {
         if (k > 0) Blend(x, y, c, k * alpha);
       }
   }
+  void Disc(cv::Point2f a, float r, Px c, float alpha) {
+    for (int y = std::max(0, int(a.y - r) - 1); y <= std::min(H - 1, int(a.y + r) + 1); ++y)
+      for (int x = std::max(0, int(a.x - r) - 1); x <= std::min(W - 1, int(a.x + r) + 1); ++x) {
+        const float k = std::clamp(r + 0.5f - float(cv::norm(cv::Point2f(x, y) - a)), 0.0f, 1.0f);
+        if (k > 0) Blend(x, y, c, k * alpha);
+      }
+  }
+  void Put(int x, int y, Px c, float alpha) { Blend(x, y, c, alpha); }
   void Heart(cv::Point2f at, float r, Px c, float alpha) {
     const int m = int(r * 1.4f) + 2;
     for (int y = std::max(0, int(at.y) - m); y <= std::min(H - 1, int(at.y) + m); ++y)
@@ -116,6 +125,19 @@ static Hand WavingHand(double t) {
   return h;
 }
 
+// The waving hand with some fingers folded (1 = index .. 4 = little finger).
+static Hand FoldedHand(double t, bool middle) {
+  Hand h = WavingHand(sin(t) * 0.3);
+  for (int f = 0; f < 5; ++f) {
+    if (f && (middle ? f == 2 : f == 1 || f == 4)) continue;
+    const cv::Point2f base = f ? h[f * 4 + 1] : h[2], to = f ? h[0] - base : h[9] - base;
+    if (f) h[f * 4 + 2] = base - to * 0.15f;
+    h[f * 4 + 3] = base + to * (f ? 0.02f : 0.35f);
+    h[f * 4 + 4] = base + to * (f ? 0.18f : 0.65f);
+  }
+  return h;
+}
+
 // A thumb up (or down) for the demo, as measured on a photo.
 static Hand ThumbHand(bool up) {
   static const float k[21][2] = {
@@ -154,6 +176,7 @@ class Fitter {
               ? (left_ + right_ - 1) / 2
               : std::clamp((1 - mid_.x / 640) * W, left_ + half, right_ - 1 - half);
   }
+  float scale() const { return scale_; }
   cv::Point2f operator()(cv::Point2f p) const {  // mirrored
     return {at_ - (p.x - mid_.x) * scale_, (H - 1) / 2.0f + (p.y - mid_.y) * scale_};
   }
@@ -167,6 +190,127 @@ static cv::Point2f ArrowTip(const Hand &h) {
   const cv::Point2f d = h[4] - h[2];
   const float palm = cv::norm(h[9] - h[0]);
   return h[4] + d * (0.65f * palm / std::max(1.0f, float(cv::norm(d))));
+}
+
+// Where the flower on the middle finger ends, for the fitter.
+static cv::Point2f FlowerTop(const Hand &h) {
+  const cv::Point2f d = h[12] - h[11];
+  return h[12] + d * (0.5f * float(cv::norm(h[9] - h[0])) / std::max(1.0f, float(cv::norm(d))));
+}
+
+// The middle finger as a flower; bloom 0..1 grows it.
+static void DrawFlower(Frame *f, const Fitter &fit, const Hand &h, float bloom, double t, float alpha) {
+  const Px kStem = {20, 190, 30}, kLeaf = {60, 230, 40}, kCentre = {255, 200, 0};
+  const Px kPetal = {255, 50, 150}, kPetal2 = {255, 110, 190};
+  const float a = alpha * std::min(1.0f, bloom * 2);
+  f->Line(fit(h[0]), fit(h[9]), kStem, a);
+  for (int i = 9; i < 12; ++i) f->Line(fit(h[i]), fit(h[i + 1]), kStem, a);
+  const cv::Point2f mid = fit(h[10]), tip = fit(h[12]);
+  cv::Point2f d = tip - mid;
+  d *= 1 / std::max(0.01f, float(cv::norm(d)));
+  const cv::Point2f n(-d.y, d.x);
+  f->Line(mid, mid + (n * 3.5f + d * 2) * bloom, kLeaf, a);
+  f->Line(mid + d, mid + d + (n * -3.5f + d * 2) * bloom, kLeaf, a);
+  const float r = std::clamp(0.5f * float(cv::norm(h[9] - h[0])) * fit.scale(), 3.5f, 5.5f) * bloom;
+  for (int i = 0; i < 6; ++i) {
+    const float w = i * 1.0472f + t * 0.6f;
+    const cv::Point2f p = tip + cv::Point2f(cosf(w), sinf(w)) * (r * 0.62f);
+    f->Disc(p, r * 0.42f, i % 2 ? kPetal : kPetal2, a);
+  }
+  f->Disc(tip, r * 0.34f, kCentre, a);
+}
+
+// The skeleton: a long-haired skull banging to the beat, arms up with horns.
+static const char *kSkull[] = {
+  "....#######....",
+  "..###########..",
+  ".#############.",
+  "###############",
+  "###############",
+  "##....###....##",
+  "##.ee.###.ee.##",
+  "##....###....##",
+  "###..##.##..###",
+  ".#####...#####.",
+  "..###########..",
+  "...#.#.#.#.#...",
+};
+static const char *kJaw[] = {
+  "...#.#.#.#.#...",
+  "...#########...",
+  "....#######....",
+};
+static void DrawMetal(Frame *f, double t, float alpha) {
+  const double beat = t * 2.4;  // 144 a minute
+  const float phase = float(beat - floor(beat));
+  const float side = int64_t(floor(beat)) % 2 ? 1 : -1;
+  const float down = phase < 0.25f ? sinf(phase * 6.2832f) : 0.5f + 0.5f * cosf((phase - 0.25f) * 4.1888f);
+  const Px kBone = {225, 215, 185}, kDim = {130, 122, 100}, kHair = {190, 85, 10}, kEye = {255, 20, 0};
+  // Red stage light, stronger on the beat
+  for (int y = 18; y < H; ++y)
+    f->Line({0, float(y)}, {W - 1.0f, float(y)}, {90, 0, 0}, alpha * (y - 17) / 28.0f * (0.4f + 0.6f * down));
+
+  // Body
+  const float cx = (W - 1) / 2.0f, neck = 20 + 1.5f * down;
+  f->Line({cx, neck}, {cx, H}, kBone, alpha);
+  f->Line({cx - 9, neck + 2}, {cx + 9, neck + 2}, kBone, alpha);
+  for (int i = 0; i < 3; ++i) {
+    const float w = 7 - i, y = neck + 4.7f + i * 2.6f;
+    f->Line({cx - w, y + 0.6f}, {cx + w, y + 0.6f}, kDim, alpha);
+  }
+  for (int s : {-1, 1}) {  // arms, pumping in turn
+    const float up = 2.5f * (s == side ? down : 1 - down);
+    const cv::Point2f shoulder(cx + s * 9, neck + 2), elbow(cx + s * 17, 25 - up * 0.5f), fist(cx + s * 21, 14 - up);
+    f->Line(shoulder, elbow, kBone, alpha);
+    f->Line(elbow, fist, kBone, alpha);
+    f->Line(fist + cv::Point2f(-2, 0), fist + cv::Point2f(2, 0), kBone, alpha);
+    f->Line(fist + cv::Point2f(-2, -1), fist + cv::Point2f(2, -1), kBone, alpha);
+    f->Line(fist + cv::Point2f(-2, -2), fist + cv::Point2f(-2.5f, -6), kBone, alpha);
+    f->Line(fist + cv::Point2f(2, -2), fist + cv::Point2f(2.5f, -6), kBone, alpha);
+  }
+
+  // The head swings down around the neck, to one side then the other
+  const float tilt = side * 0.5f * down, c = cosf(tilt), s = sinf(tilt), size = 1.05f;
+  const cv::Point2f pivot(cx, neck + 1 + 3.5f * down);
+  auto place = [&](float x, float y) {  // skull drawing -> panel
+    x = (x - 7) * size;
+    y = (y - 16) * size;
+    return pivot + cv::Point2f(c * x - s * y, s * x + c * y);
+  };
+  // Hair flies up while the head goes down, and sideways
+  const float fly = phase < 0.25f ? 1 - 4 * phase : phase < 0.5f ? 4 * phase - 1 : std::max(0.0f, 1.5f - phase);
+  for (int i = 0; i < 5; ++i)
+    for (int k : {-1, 1}) {
+      const cv::Point2f root = place(7 + k * (3.5f + i), 0.5f + i * i * 0.3f);
+      const cv::Point2f bend = root + cv::Point2f(k * (2.5f + i * 0.4f) - side * 3 * down, 4 - 7 * down * fly);
+      const cv::Point2f end = bend + cv::Point2f(k * 1.0f - side * 4 * down, 9 - 13 * down);
+      f->Line(root, bend, Mix(kHair, {110, 40, 0}, i % 2), alpha);
+      f->Line(bend, end, Mix(kHair, {110, 40, 0}, i % 2), alpha);
+    }
+  const float jaw = 1.0f + 2.0f * down;
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      int bone = 0, eye = 0, hole = 0;
+      for (int k = 0; k < 4; ++k) {
+        const float px = x + (k % 2 - 0.5f) / 2 - pivot.x, py = y + (k / 2 - 0.5f) / 2 - pivot.y;
+        const int u = lroundf((c * px + s * py) / size + 7);
+        const float v = (-s * px + c * py) / size + 16;
+        if (u < 0 || u > 14) continue;
+        const int row = lroundf(v), low = lroundf(v - 11 - jaw);
+        char ch = 0;
+        if (row >= 0 && row < 12) ch = kSkull[row][u];
+        else if (low >= 0 && low < 3) ch = kJaw[low][u];
+        else if (row >= 12 && low < 0 && u > 2 && u < 12) ch = 'm';
+        const bool inside = ch == 'm' || (ch == '.' && row > 3 && row < 12 && u > 1 && u < 13);
+        bone += ch == '#';
+        eye += ch == 'e';
+        hole += inside;
+      }
+      const cv::Point2f p(x, y);
+      if (bone + eye + hole) f->Put(x, y, {0, 0, 0}, alpha * (bone + eye + hole) / 4);
+      if (bone) f->Put(x, y, kBone, alpha * bone / 4);
+      if (eye) f->Put(x, y, kEye, alpha * eye / 4);
+    }
 }
 
 static void DrawHand(Frame *f, const Fitter &fit, const Hand &h, Pose pose, float rainbow,
@@ -243,6 +387,17 @@ int main(int argc, char *argv[]) {
   GestureDetector camera(0.02f, rotate, verbose);
   camera.follow = true;
   camera.on_hands = [&](const std::vector<HandReader::Seen> &hands, Gesture g) {
+    if (verbose)
+      for (const HandReader::Seen &h : hands)
+      {
+        // Also as seen in the picture: finger reach, direction, size, place
+        auto far = [&](int i) { return float(cv::norm(h.points[i] - h.points[0])); };
+        const cv::Point2f up = h.points[9] - h.points[0];
+        fprintf(stderr, "hand %d: %s (%s) flat %.2f %.2f %.2f %.2f, %.0f deg, size %.0f at %.0f,%.0f\n",
+                h.id, PoseName(h.pose), h.details.c_str(), far(8) / far(6), far(12) / far(10),
+                far(16) / far(14), far(20) / far(18), atan2f(up.x, -up.y) * 57.3f, far(9),
+                h.points[9].x, h.points[9].y);
+      }
     char log[120];
     bool heart = false;
     if (hands.size() == 2) {
@@ -277,6 +432,7 @@ int main(int argc, char *argv[]) {
     int id;
     Hand hand;
     Pose pose = Pose::kNoHand;
+    float bloom = 0;      // the flower on the middle finger, 0..1
     double at = -100;     // when it was last seen
     float alpha = 0;      // how visible it is, 0..1
     Fitter fit;
@@ -284,7 +440,8 @@ int main(int argc, char *argv[]) {
   std::vector<Shown> shown;
   float ghost = 0, rainbow = 0, love = 0;
   std::vector<Spark> hearts;  // small ones floating up
-  double any_at = -100;
+  float metal = 0;
+  double any_at = -100, horns_at = -100, horns_since = -100;
   const double start = Now();
   double last = start;
 
@@ -297,21 +454,22 @@ int main(int argc, char *argv[]) {
     std::vector<HandReader::Seen> hands;
     double at, waved, hearted;
     if (demo) {
-      const double p = fmod(t - start, 25.0);
+      const double p = fmod(t - start, 37.0);
       auto add = [&](int id, const Hand &h, Pose pose, float shift) {
-        hands.push_back({id, pose, {}});
+        hands.push_back({id, pose, {}, ""});
         for (int i = 0; i < 21; ++i) hands.back().points[i] = h[i] + cv::Point2f(shift, 0);
       };
-      const bool two = p >= 13;
+      const bool two = p >= 13 && p < 25;
       if (p >= 3) {
         const bool up = p >= 7 && p < 10, down = p >= 10 && p < 13;
-        add(1, up || down ? ThumbHand(up) : WavingHand(t),
-            up ? Pose::kThumbUp : down ? Pose::kThumbDown : Pose::kOpen, two ? 150 : 0);
+        const bool middle = p >= 25 && p < 31, horns = p >= 31;
+        add(1, up || down ? ThumbHand(up) : middle || horns ? FoldedHand(t, middle) : WavingHand(t),
+            middle ? Pose::kMiddleFinger : horns ? Pose::kHorns : up ? Pose::kThumbUp : down ? Pose::kThumbDown : Pose::kOpen, two ? 150 : 0);
       }
       if (two) add(2, ThumbHand(p < 16.5), p < 16.5 ? Pose::kThumbUp : Pose::kThumbDown, -150);
       at = t;
       waved = p >= 4.5 && p < 6 ? t : -100;
-      hearted = p >= 20 ? t : -100;
+      hearted = p >= 20 && p < 25 ? t : -100;
     } else {
       std::lock_guard<std::mutex> l(mu);
       hands = seen;
@@ -344,6 +502,17 @@ int main(int argc, char *argv[]) {
     approach(rainbow, t - waved < 2 ? 1 : 0, 6);
     approach(love, t - hearted < 1.2 ? 1 : 0, 7);  // hands that touch are easily lost: hold on
 
+    // The horns have to last a moment, then the skeleton stays a while
+    bool horns = false;
+    for (Shown &s : shown) {
+      const bool here = t - s.at < 0.6;
+      horns = horns || (here && s.pose == Pose::kHorns);
+      approach(s.bloom, here && s.pose == Pose::kMiddleFinger ? 1 : 0, 4);
+    }
+    if (!horns) horns_since = t;
+    if (t - horns_since > 0.3) horns_at = t;
+    approach(metal, t - horns_at < 1.5 && t - hearted > 1.2 ? 1 : 0, 9);
+
     // Two hands present: the one further left on the panel gets the left half
     std::vector<Shown *> live;
     for (Shown &s : shown)
@@ -363,8 +532,9 @@ int main(int argc, char *argv[]) {
       const bool half = live.size() > 1;
       const float left = half && i == 1 ? W / 2 : 0, right = half && i == 0 ? W / 2 : W;
       const bool up = s.pose == Pose::kThumbUp, down = s.pose == Pose::kThumbDown;
-      const cv::Point2f tip = ArrowTip(s.hand);
-      s.fit.Update(s.hand, up || down ? &tip : nullptr, dt, left, right);
+      const bool flower = s.pose == Pose::kMiddleFinger;
+      const cv::Point2f tip = flower ? FlowerTop(s.hand) : ArrowTip(s.hand);
+      s.fit.Update(s.hand, up || down || flower ? &tip : nullptr, dt, left, right);
       // Sparks fly the way the thumb points
       if ((up || down) && uni(rng) < 30 * dt * (right - left) / W)
         sparks.push_back({left + uni(rng) * (right - left), up ? H : -1.0f,
@@ -380,9 +550,13 @@ int main(int argc, char *argv[]) {
                                 [](const Spark &s) { return s.life <= 0 || s.y < -3 || s.y > H + 3; }),
                  sparks.end());
 
-    for (const Shown &s : shown)
+    for (const Shown &s : shown) {
       DrawHand(&frame, s.fit, s.hand, s.pose, s.pose == Pose::kOpen ? rainbow : 0, t,
-               s.alpha * (1 - love));
+               s.alpha * (1 - love) * (1 - metal) * (1 - 0.7f * s.bloom));
+      if (s.bloom > 0.02f)
+        DrawFlower(&frame, s.fit, s.hand, s.bloom, t, s.alpha * (1 - love) * (1 - metal));
+    }
+    if (metal > 0.02f) DrawMetal(&frame, t, metal);
 
     if (love > 0.4f && uni(rng) < 5 * dt)
       hearts.push_back({3 + uni(rng) * (W - 6), H + 2.0f, -(7 + 8 * uni(rng)), 1,

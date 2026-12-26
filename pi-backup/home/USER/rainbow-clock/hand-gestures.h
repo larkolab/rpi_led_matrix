@@ -34,10 +34,11 @@
 #include <opencv2/imgproc.hpp>
 
 enum class Gesture { kNone, kThumbUp, kThumbDown, kWave };
-enum class Pose { kNoHand, kOther, kOpen, kThumbUp, kThumbDown };
+enum class Pose { kNoHand, kOther, kOpen, kThumbUp, kThumbDown, kMiddleFinger, kHorns };
 
 static inline const char *PoseName(Pose p) {
-  static const char *names[] = {"no hand", "hand", "open hand", "thumb up", "thumb down"};
+  static const char *names[] = {"no hand", "hand", "open hand", "thumb up", "thumb down",
+                                "middle finger", "horns"};
   return names[int(p)];
 }
 
@@ -85,6 +86,7 @@ class HandReader {
     int id;  // stays the same while the hand is followed
     Pose pose;
     cv::Point2f points[21];
+    std::string details;  // the measurements behind the pose
   };
   std::vector<Seen> Follow(const cv::Mat &rgb, bool search) {
     std::vector<Seen> seen;
@@ -108,7 +110,7 @@ class HandReader {
       Track now = {id, last_palm_, {}, 0};
       if (known && known->missed == 0) now.speed = Middle(last_palm_) - Middle(known->palm);
       tracks.push_back(now);
-      seen.push_back({id, pose, {}});
+      seen.push_back({id, pose, {}, details_});
       std::copy(reading_.points, reading_.points + 21, seen.back().points);
       return true;
     };
@@ -307,6 +309,12 @@ class HandReader {
         {"Knuckles the thumb tip is beyond", float(beyond), "4", beyond == 4},
     };
     if (open >= 4) return Pose::kOpen;
+    // Fingers clearly longer than the folded ones (limits measured on a real hand)
+    const float *f = reaches;
+    const float folded = std::max({f[0], f[2], f[3]});
+    if (f[1] > 1.05f && f[1] - folded > 0.17f) return Pose::kMiddleFinger;
+    const float horns = std::min(f[0], f[3]), between = std::max(f[1], f[2]);
+    if (horns > 1.0f && between < 1.1f && horns - between > 0.15f) return Pose::kHorns;
     for (const Reading::Check &check : reading_.checks)
       if (!check.ok) return Pose::kOther;
     return up ? Pose::kThumbUp : Pose::kThumbDown;
