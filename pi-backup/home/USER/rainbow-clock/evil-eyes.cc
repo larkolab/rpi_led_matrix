@@ -7,13 +7,17 @@
 // face (a body in the dark) gets a suspicious half-open stare. When everyone
 // has gone they search the room, then slowly close again.
 //
-// Faces: OpenCV Haar cascade on the camera's 320x240 grey picture;
+// Faces: OpenCV Haar cascade on the camera's 640x480 grey picture;
 // movement: frame differencing on a coarse grid.
+// With -p a web page shows what the camera sees and why the eyes do what they
+// do (see eyes-view.sh).
 //
 // Usage: ./evil-eyes [-P red|amber|green|violet] [-S seconds] [-R 0|1] [-X]
-//                    [-m pixels] [-r fps] [-D] [-v] [--led-... options]
+//                    [-m pixels] [-r fps] [-D] [-p port] [-v] [--led-... options]
 
+#include "eyes-view.h"
 #include "led-matrix.h"
+#include "view-server.h"
 
 #include <getopt.h>
 #include <math.h>
@@ -29,8 +33,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -88,11 +94,19 @@ struct Sighting {
   float size = 0;       // face width / picture width
 };
 
+static const int kCamW = 640, kCamH = 480;
+
+// Width of the face in the picture where the squint starts and where it is full:
+// about 40 cm and 25 cm from the camera.
+static const float kSquintFrom = 0.33f, kSquintFull = 0.53f;
+
 class Watcher {
  public:
   Watcher(bool rotate, bool mirror, int min_face, int cam_fps, bool verbose)
       : rotate_(rotate), mirror_(mirror), min_face_(min_face), cam_fps_(cam_fps),
         verbose_(verbose) {}
+
+  ViewServer *view = nullptr;  // set before Start() to show every look
 
   // Call while still root, before the matrix drops privileges.
   bool Start(const char *cascade_file) {
@@ -112,7 +126,10 @@ class Watcher {
       close(fds[1]);
       char fps[16];
       snprintf(fps, sizeof(fps), "%d", cam_fps_);
-      execlp("rpicam-vid", "rpicam-vid", "-n", "-t", "0", "--width", "320", "--height", "240",
+      // The mode matters: left to choose, rpicam-vid takes one that only uses the
+      // middle of the sensor. This one (camera v2) has the full field of view.
+      execlp("rpicam-vid", "rpicam-vid", "-n", "-t", "0", "--mode", "1640:1232:10:P",
+             "--width", std::to_string(kCamW).c_str(), "--height", std::to_string(kCamH).c_str(),
              "--framerate", fps, "--rotation", rotate_ ? "180" : "0", "--codec", "yuv420",
              "-o", "-", (char *)nullptr);
       _exit(127);
@@ -120,6 +137,7 @@ class Watcher {
     close(fds[1]);
     in_ = fdopen(fds[0], "rb");
     if (!in_) return false;
+    std::thread([this] { ReadFrames(); }).detach();
     std::thread([this] { Run(); }).detach();
     return true;
   }
@@ -130,17 +148,48 @@ class Watcher {
   }
 
  private:
+  // Keeps only the newest frame: looking for faces can be slower than the
+  // camera, and the eyes must not lag behind.
+  void ReadFrames() {
+    std::vector<uint8_t> buf(kCamW * kCamH * 3 / 2);
+    while (fread(buf.data(), 1, buf.size(), in_) == buf.size()) {
+      {
+        std::lock_guard<std::mutex> l(frame_mu_);
+        latest_.swap(buf);
+        fresh_ = true;
+      }
+      buf.resize(kCamW * kCamH * 3 / 2);
+      frame_cv_.notify_one();
+    }
+    std::lock_guard<std::mutex> l(frame_mu_);
+    ended_ = true;
+    frame_cv_.notify_one();
+  }
+
+  bool NextFrame(std::vector<uint8_t> *buf) {
+    std::unique_lock<std::mutex> l(frame_mu_);
+    frame_cv_.wait(l, [this] { return fresh_ || ended_; });
+    if (!fresh_) return false;
+    buf->swap(latest_);
+    fresh_ = false;
+    return true;
+  }
+
   void Run() {
-    const int kW = 320, kH = 240, kCell = 8, kGW = kW / kCell, kGH = kH / kCell;
+    const int kW = kCamW, kH = kCamH, kCell = kCamW / 40, kGW = kW / kCell, kGH = kH / kCell;
     cv::setNumThreads(1);
     std::vector<uint8_t> buf(kW * kH * 3 / 2);
     std::vector<float> grid(kGW * kGH), prev(kGW * kGH);
     cv::Mat eq;
-    int frames = 0, face_streak = 0, n_faces = 0, n_moves = 0;
+    cv::Rect known;  // the face found by the last look
+    double near_at = -1e9, stirred_at = -1e9;  // last very close face, last movement
+    double searched_at = 0;  // last look at the whole picture
+    int face_streak = 0, n_faces = 0, n_moves = 0, n_looks = 0, n_near = 0;
+    const double started = Now();
     float bright = 0;
     double last_log = Now();
-    while (fread(buf.data(), 1, buf.size(), in_) == buf.size()) {
-      ++frames;
+    while (NextFrame(&buf)) {
+      ++n_looks;
       const double t = Now();
       cv::Mat grey(kH, kW, CV_8UC1, buf.data());  // the Y plane of the YUV420 frame
       bright = cv::mean(grey)[0];
@@ -148,13 +197,32 @@ class Watcher {
       // Faces
       cv::equalizeHist(grey, eq);
       std::vector<cv::Rect> faces;
-      cascade_.detectMultiScale(eq, faces, 1.15, 5, 0, cv::Size(min_face_, min_face_));
+      cv::Rect area;  // where we looked, empty = everywhere
+      // The whole picture takes about 1/3 s, so a known face is followed by
+      // looking around its last place; now and then look everywhere again, in
+      // case someone else is closer.
+      if (known.width > 0 && t - searched_at < 2) {
+        const int m = known.width;
+        const cv::Rect around = cv::Rect(known.x - m, known.y - m, 3 * m, 3 * m) &
+                                cv::Rect(0, 0, kW, kH);
+        cascade_.detectMultiScale(eq(around), faces, 1.15, 5, 0,
+                                  cv::Size(std::max(min_face_, m * 7 / 10),
+                                           std::max(min_face_, m * 7 / 10)),
+                                  cv::Size(m * 3 / 2, m * 3 / 2));
+        for (cv::Rect &f : faces) f += around.tl();
+        if (!faces.empty()) area = around;
+      }
+      if (faces.empty()) {
+        cascade_.detectMultiScale(eq, faces, 1.15, 5, 0, cv::Size(min_face_, min_face_));
+        searched_at = Now();
+      }
       const cv::Rect *best = nullptr;
       for (const cv::Rect &f : faces)
         if (!best || f.area() > best->area()) best = &f;
       face_streak = best ? face_streak + 1 : 0;
+      known = best ? *best : cv::Rect();
 
-      // Movement: mean brightness of 8x8 cells compared with the previous frame
+      // Movement: mean brightness of the cells of a 40x30 grid compared with the previous frame
       for (int gy = 0; gy < kGH; ++gy)
         for (int gx = 0; gx < kGW; ++gx) {
           int sum = 0;
@@ -165,32 +233,47 @@ class Watcher {
           grid[gy * kGW + gx] = sum / float(kCell * kCell);
         }
       int changed = 0;
+      std::string cells;  // for the viewer
+      const bool watched = view && view->Watched();
       float cx = 0, cy = 0;
       for (int gy = 0; gy < kGH; ++gy)
         for (int gx = 0; gx < kGW; ++gx) {
           const int i = gy * kGW + gx;
           if (fabsf(grid[i] - prev[i]) > 14.0f) {
             ++changed;
+            if (watched) cells += (cells.empty() ? "" : ",") + std::to_string(i);
             cx += gx + 0.5f;
             cy += gy + 0.5f;
           }
         }
       prev.swap(grid);
       const float frac = float(changed) / (kGW * kGH);
-      // Skip the first 2 s while the exposure settles, and whole-picture changes
+      // Skip the first seconds while the exposure settles, and whole-picture changes
       // (lights switched on or off).
-      const bool moving = frames > 2 * cam_fps_ && frac > 0.015f && frac < 0.6f;
+      const bool moving = t - started > 4 && frac > 0.006f && frac < 0.6f;
 
       // The camera looks at you, so what is on its left is on the panel's right.
       auto to_panel_x = [this](float fx) { return (mirror_ ? 1 : -1) * (fx * 2 - 1); };
-      std::lock_guard<std::mutex> l(mu_);
+      if (frac > 0.004f) stirred_at = t;
+      const char *found = best ? "once" : "nothing";
+      std::unique_lock<std::mutex> l(mu_);
       if (best && face_streak >= 2) {  // 2 frames in a row: fewer false faces
         seen_.when = t;
         seen_.face = true;
         seen_.x = to_panel_x((best->x + best->width * 0.5f) / kW);
         seen_.y = ((best->y + best->height * 0.45f) / kH) * 2 - 1;
         seen_.size = float(best->width) / kW;
+        near_at = seen_.size > 0.3f ? t : -1e9;
         ++n_faces;
+        found = "face";
+      } else if (!best && t - near_at < 10 && t - stirred_at < 2) {
+        // A face that was very close is now too big for the picture: as long as
+        // something stirs there, it is still in front of the camera.
+        seen_.when = t;
+        seen_.face = true;
+        seen_.size = std::max(seen_.size, 0.55f);
+        ++n_near;
+        found = "close";
       } else if (moving && !(seen_.face && t - seen_.when < 1.0)) {
         seen_.when = t;
         seen_.face = false;
@@ -198,23 +281,55 @@ class Watcher {
         seen_.y = (cy / changed / kGH) * 2 - 1;
         seen_.size = 0;
         ++n_moves;
+        found = "movement";
       }
       if (verbose_ && t - last_log >= 2) {
-        fprintf(stderr, "camera: brightness %3.0f, face frames %d, movement frames %d%s\n",
-                bright, n_faces, n_moves,
-                n_faces ? (" (last face size " + std::to_string(int(seen_.size * 100)) + "%)").c_str()
+        fprintf(stderr, "camera: brightness %3.0f, looks %d, with a face %d, too close to see %d, with movement %d%s\n",
+                bright, n_looks, n_faces, n_near, n_moves,
+                n_faces + n_near ? (" (last face size " + std::to_string(int(seen_.size * 100)) + "%)").c_str()
                         : "");
-        n_faces = n_moves = 0;
+        n_faces = n_moves = n_looks = n_near = 0;
         last_log = t;
       }
+      const Sighting now = seen_;
+      l.unlock();
+      if (watched) Show(buf, best, area, cells, frac, found, now);
     }
     fprintf(stderr, "camera stream ended: the eyes can no longer see\n");
+  }
+
+  // One look for the viewer, in picture pixels.
+  void Show(std::vector<uint8_t> &buf, const cv::Rect *face, const cv::Rect &area,
+            const std::string &cells, float moved, const std::string &found,
+            const Sighting &now) {
+    auto rect = [](const cv::Rect &r) {
+      return "[" + std::to_string(r.x) + "," + std::to_string(r.y) + "," +
+             std::to_string(r.width) + "," + std::to_string(r.height) + "]";
+    };
+    const bool aiming = found == "face" || found == "close" || found == "movement";
+    const float fx = ((mirror_ ? now.x : -now.x) + 1) / 2, fy = (now.y + 1) / 2;
+    char b[160];
+    snprintf(b, sizeof(b), "\"found\":\"%s\",\"size\":%.3f,\"moved\":%.4f,", found.c_str(),
+             found == "face" || found == "close" ? now.size : 0.0f, moved);
+    std::string j = b;
+    j += "\"face\":" + (face ? rect(*face) : "null");
+    j += ",\"area\":" + (area.width ? rect(area) : "null");
+    j += ",\"aim\":" + (aiming ? "[" + std::to_string(int(fx * kCamW)) + "," +
+                                     std::to_string(int(fy * kCamH)) + "]" : "null");
+    j += ",\"cells\":[" + cells + "]";
+    cv::Mat bgr;
+    cv::cvtColor(cv::Mat(kCamH * 3 / 2, kCamW, CV_8UC1, buf.data()), bgr, cv::COLOR_YUV2BGR_I420);
+    view->AddLook(bgr, j);
   }
 
   bool rotate_, mirror_;
   int min_face_, cam_fps_;
   bool verbose_;
   FILE *in_ = nullptr;
+  std::mutex frame_mu_;  // guards the next three
+  std::vector<uint8_t> latest_;
+  bool fresh_ = false, ended_ = false;
+  std::condition_variable frame_cv_;
   cv::CascadeClassifier cascade_;
   std::mutex mu_;
   Sighting seen_;
@@ -278,7 +393,7 @@ class Eyes {
     for (float &n : streak_) n = uni(rng);
   }
 
-  void Draw(const Look &k, FrameCanvas *c) {
+  void Draw(const Look &k, rgb_matrix::Canvas *c) {
     std::vector<Px> img(W * H, Px{0, 0, 0});
     std::vector<float> glow(W * H, 0.0f), cover(W * H, 0.0f);
     for (int e = 0; e < 2; ++e) {
@@ -376,6 +491,24 @@ class Eyes {
 // --- Behaviour ---------------------------------------------------------------------
 
 enum class Mood { kAsleep, kPeek, kWatch, kSuspicious, kSearch, kDrowsy };
+static const char *kMoodNames[] = {"asleep", "peek", "watch", "suspicious", "search", "drowsy"};
+
+// A copy of the panel for the viewer.
+class Snapshot : public rgb_matrix::Canvas {
+ public:
+  int width() const override { return W; }
+  int height() const override { return H; }
+  void SetPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b) override {
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    uint8_t *p = &rgb[(y * W + x) * 3];
+    p[0] = r; p[1] = g; p[2] = b;
+  }
+  void Clear() override { std::fill(rgb.begin(), rgb.end(), 0); }
+  void Fill(uint8_t r, uint8_t g, uint8_t b) override {
+    for (int i = 0; i < W * H; ++i) SetPixel(i % W, i / W, r, g, b);
+  }
+  std::vector<uint8_t> rgb = std::vector<uint8_t>(W * H * 3);
+};
 
 static void Usage(const char *prog) {
   fprintf(stderr,
@@ -384,10 +517,11 @@ static void Usage(const char *prog) {
           "  -S <seconds>    how long the eyes search after everyone left, before closing (default 20)\n"
           "  -R <0|1>        the camera is mounted upside down (default 1)\n"
           "  -X              swap left/right if the eyes look away from you\n"
-          "  -m <pixels>     smallest face to notice, in the 320x240 picture (default 24)\n"
+          "  -m <pixels>     smallest face to notice, in the 640x480 picture (default 24)\n"
           "  -r <fps>        camera frames per second; lower sees better in the dark (default 15)\n"
           "  -f <fps>        panel frames per second (default 40)\n"
           "  -D              demo: no camera, an imaginary visitor comes and goes\n"
+          "  -p <port>       web page showing what the camera sees, on 127.0.0.1 only\n"
           "  -v              print what the camera sees\n",
           prog);
   rgb_matrix::PrintMatrixFlags(stderr);
@@ -403,10 +537,11 @@ int main(int argc, char *argv[]) {
 
   const Scheme *scheme = &kSchemes[0];
   float search_secs = 20, fps = 40;
+  int port = 0;
   bool rotate = true, mirror = false, demo = false, verbose = false;
   int min_face = 24, cam_fps = 15;
   int opt;
-  while ((opt = getopt(argc, argv, "P:S:R:Xm:r:f:Dvh")) != -1) {
+  while ((opt = getopt(argc, argv, "P:S:R:Xm:r:f:Dvhp:")) != -1) {
     switch (opt) {
       case 'P':
         scheme = nullptr;
@@ -424,12 +559,22 @@ int main(int argc, char *argv[]) {
       case 'r': cam_fps = std::clamp(atoi(optarg), 2, 30); break;
       case 'f': fps = std::clamp(float(atof(optarg)), 10.0f, 120.0f); break;
       case 'D': demo = true; break;
+      case 'p': port = atoi(optarg); break;
       case 'v': verbose = true; break;
       default: Usage(argv[0]); return 1;
     }
   }
 
+  ViewServer view(kEyesPage, 1);
+  if (port > 0 && !view.Start(port)) {
+    perror("Couldn't open the viewer's port");
+    return 1;
+  }
+  Snapshot snapshot;
+  double next_state = 0;
+
   Watcher watcher(rotate, mirror, min_face, cam_fps, verbose);
+  if (port > 0) watcher.view = &view;
   if (!demo && !watcher.Start("/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml")) {
     fprintf(stderr, "Couldn't start the camera: running as a demo instead\n");
     demo = true;
@@ -456,8 +601,7 @@ int main(int argc, char *argv[]) {
 
   auto set_mood = [&](Mood m, double t) {
     if (verbose && m != mood) {
-      static const char *names[] = {"asleep", "peek", "watch", "suspicious", "search", "drowsy"};
-      fprintf(stderr, "mood: %s\n", names[int(m)]);
+      fprintf(stderr, "mood: %s\n", kMoodNames[int(m)]);
     }
     mood = m;
     mood_since = t;
@@ -477,7 +621,7 @@ int main(int argc, char *argv[]) {
         s.face = p > 8;
         s.x = sinf((p - 6) * 0.7f) * 0.8f;
         s.y = 0.2f * sinf((p - 6) * 1.3f);
-        s.size = p > 14 ? 0.45f : 0.15f;
+        s.size = p > 14 ? 0.55f : 0.1f;
       }
     } else {
       s = watcher.Get();
@@ -525,7 +669,7 @@ int main(int argc, char *argv[]) {
     const bool wide = want.open > 1.0f && t - mood_since < 1.2;
     switch (mood) {
       case Mood::kWatch: {
-        const float close = Smooth(0.18f, 0.4f, s.size);  // face size: near or far
+        const float close = Smooth(kSquintFrom, kSquintFull, s.size);
         if (!wide) {
           want.open = 0.85f - 0.4f * close;
           if (open_rate > 6 && t - mood_since > 1.2) open_rate = 6;
@@ -635,11 +779,23 @@ int main(int argc, char *argv[]) {
 
     eyes.Draw(shown, canvas);
     canvas = matrix->SwapOnVSync(canvas);
+    if (port > 0 && t >= next_state && view.Watched()) {
+      next_state = t + 0.09;
+      snapshot.Clear();
+      eyes.Draw(shown, &snapshot);
+      char b[200];
+      snprintf(b, sizeof(b),
+               "{\"mood\":\"%s\",\"squint\":%.2f,\"open\":%.2f,\"from\":%.2f,\"full\":%.2f,\"panel\":\"",
+               kMoodNames[int(mood)],
+               mood == Mood::kWatch ? Smooth(kSquintFrom, kSquintFull, s.size) : 0.0f, look.open,
+               kSquintFrom, kSquintFull);
+      view.SetState(b + ViewServer::Base64(snapshot.rgb) + "\"}");
+    }
     const double spare = 1.0 / fps - (Now() - t);
     if (spare > 0) usleep(int(spare * 1e6));
   }
 
   matrix->Clear();
   delete matrix;
-  return 0;
+  _exit(0);  // not a return: the camera thread still uses the watcher
 }

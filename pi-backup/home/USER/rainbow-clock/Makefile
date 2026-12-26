@@ -8,9 +8,10 @@ LDFLAGS = -L$(RGB_LIBDIR) -lrgbmatrix -lrt -lm -lpthread
 
 PROGRAMS = rainbow-clock fire snow-clock evil-eyes gesture-test
 
-# evil-eyes also needs OpenCV (apt install libopencv-objdetect-dev opencv-data)
+# evil-eyes also needs OpenCV (apt install libopencv-objdetect-dev
+# libopencv-imgcodecs-dev opencv-data)
 OPENCV_CFLAGS = -I/usr/include/opencv4
-OPENCV_LIBS = -lopencv_objdetect -lopencv_imgproc -lopencv_core
+OPENCV_LIBS = -lopencv_objdetect -lopencv_imgcodecs -lopencv_imgproc -lopencv_core
 # snow-clock: apt install libopencv-dnn-dev libopencv-imgcodecs-dev, then ./get-models.sh
 DNN_LIBS = -lopencv_dnn -lopencv_imgproc -lopencv_core
 
@@ -19,10 +20,10 @@ all: $(PROGRAMS)
 %: %.cc $(RGB_LIBDIR)/librgbmatrix.a
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LDFLAGS)
 
-evil-eyes: evil-eyes.cc $(RGB_LIBDIR)/librgbmatrix.a
+evil-eyes: evil-eyes.cc eyes-view.h view-server.h $(RGB_LIBDIR)/librgbmatrix.a
 	$(CXX) $(CXXFLAGS) $(OPENCV_CFLAGS) $< -o $@ $(LDFLAGS) $(OPENCV_LIBS)
 
-gesture-test: gesture-test.cc gesture-view.h hand-gestures.h
+gesture-test: gesture-test.cc gesture-view.h view-server.h hand-gestures.h
 	$(CXX) $(CXXFLAGS) $(OPENCV_CFLAGS) $< -o $@ $(DNN_LIBS) -lopencv_imgcodecs -lpthread
 
 snow-clock: snow-clock.cc hand-gestures.h $(RGB_LIBDIR)/librgbmatrix.a

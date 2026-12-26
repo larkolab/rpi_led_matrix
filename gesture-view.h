@@ -4,15 +4,9 @@
 #pragma once
 
 #include "hand-gestures.h"
+#include "view-server.h"
 
-#include <netinet/in.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-
-#include <opencv2/imgcodecs.hpp>
 
 static const char kViewPage[] = R"HTML(<!DOCTYPE html>
 <html lang="en"><meta charset="utf-8"><title>Gesture viewer</title>
@@ -79,36 +73,16 @@ async function poll(){for(;;){try{const r=await fetch('/look?'+last),l=await r.j
 poll();
 </script></html>)HTML";
 
-class GestureView {
+class GestureView : public ViewServer {
  public:
-  bool Start(int port) {
-    signal(SIGPIPE, SIG_IGN);  // browsers hang up
-    server_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    const int one = 1;
-    setsockopt(server_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    sockaddr_in a = {};
-    a.sin_family = AF_INET;
-    a.sin_port = htons(port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(server_, (sockaddr *)&a, sizeof(a)) != 0 || listen(server_, 8) != 0) return false;
-    std::thread([this] {
-      for (;;) {
-        const int fd = accept4(server_, nullptr, nullptr, SOCK_CLOEXEC);
-        if (fd < 0) { usleep(100000); continue; }
-        std::thread([this, fd] { Serve(fd); close(fd); }).detach();
-      }
-    }).detach();
-    return true;
-  }
+  GestureView() : ViewServer(kViewPage, 160) {}
 
   void Add(const cv::Mat &rgb, const Reading &r, Pose pose, Gesture g) {
-    Look look;
-    cv::cvtColor(rgb, look.bgr, cv::COLOR_RGB2BGR);
-    std::vector<uint8_t> jpg;
-    cv::imencode(".jpg", look.bgr, jpg, {cv::IMWRITE_JPEG_QUALITY, 85});
+    cv::Mat bgr;
+    cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
     static const char *fired[] = {"", "rainbow gas", "Santa crashes", "burst of wind"};
     char b[200];
-    std::string &j = look.json;
+    std::string j;
     snprintf(b, sizeof(b), "\"pose\":\"%s\",\"fired\":\"%s\",\"palm\":%.3f,\"sure\":%.3f,",
              PoseName(pose), fired[int(g)], r.palm, r.sure);
     j = b;
@@ -124,83 +98,21 @@ class GestureView {
                i ? "," : "", c.name, c.value, c.need, c.ok ? "true" : "false");
       j += b;
     }
-    j += "],\"jpg\":\"" + Base64(jpg) + "\"}";
-    {
-      std::lock_guard<std::mutex> l(mu_);
-      look.id = ++last_id_;
-      j = "{\"run\":" + std::to_string(run_) + ",\"id\":" + std::to_string(look.id) + "," + j;
-      looks_.push_back(std::move(look));
-      if (looks_.size() > 160) looks_.erase(looks_.begin());
-    }
-    cv_.notify_all();
+    AddLook(bgr, j + "]");
+  }
+
+ protected:
+  bool Handle(int fd, const std::string &q) override {
+    if (q.rfind("POST /save?", 0) != 0 || q.find("\r\nX-Viewer: 1") == std::string::npos)
+      return false;
+    Save(fd, atol(q.c_str() + 11));
+    return true;
   }
 
  private:
-  struct Look { long id = 0; cv::Mat bgr; std::string json; };
-
-  static std::string Base64(const std::vector<uint8_t> &d) {
-    static const char *abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string o;
-    for (size_t i = 0; i < d.size(); i += 3) {
-      const uint32_t v = d[i] << 16 | (i + 1 < d.size() ? d[i + 1] << 8 : 0) |
-                         (i + 2 < d.size() ? d[i + 2] : 0);
-      o += abc[v >> 18];
-      o += abc[v >> 12 & 63];
-      o += i + 1 < d.size() ? abc[v >> 6 & 63] : '=';
-      o += i + 2 < d.size() ? abc[v & 63] : '=';
-    }
-    return o;
-  }
-
-  static void Reply(int fd, const char *status, const char *type, const std::string &body) {
-    std::string out = std::string("HTTP/1.1 ") + status + "\r\nContent-Type: " + type +
-                      "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
-                      std::to_string(body.size()) + "\r\n\r\n" + body;
-    for (size_t n = 0; n < out.size();) {
-      const ssize_t k = write(fd, out.data() + n, out.size() - n);
-      if (k <= 0) return;
-      n += k;
-    }
-  }
-
-  void Serve(int fd) {
-    timeval tv = {5, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    std::string q;
-    char b[2048];
-    while (q.find("\r\n\r\n") == std::string::npos && q.size() < 16384) {
-      const ssize_t k = read(fd, b, sizeof(b));
-      if (k <= 0) return;
-      q.append(b, k);
-    }
-    // Other web sites must not reach this page through a name of their own.
-    if (q.find("\r\nHost: localhost:") == std::string::npos &&
-        q.find("\r\nHost: 127.0.0.1:") == std::string::npos)
-      return Reply(fd, "403 Forbidden", "text/plain", "open it as localhost");
-    if (q.rfind("GET / ", 0) == 0)
-      return Reply(fd, "200 OK", "text/html; charset=utf-8", kViewPage);
-    if (q.rfind("GET /look?", 0) == 0) {
-      const long seen = atol(q.c_str() + 10);
-      std::unique_lock<std::mutex> l(mu_);
-      cv_.wait_for(l, std::chrono::seconds(3), [&] { return last_id_ != seen && last_id_ > 0; });
-      const std::string json = last_id_ != seen && last_id_ > 0 ? looks_.back().json : "{}";
-      l.unlock();
-      return Reply(fd, "200 OK", "application/json", json);
-    }
-    if (q.rfind("POST /save?", 0) == 0 && q.find("\r\nX-Viewer: 1") != std::string::npos)
-      return Save(fd, atol(q.c_str() + 11));
-    Reply(fd, "404 Not Found", "text/plain", "not found");
-  }
-
   // Keeps a picture in ~/gesture-looks, only when asked with the button.
   void Save(int fd, long id) {
-    cv::Mat bgr;
-    {
-      std::lock_guard<std::mutex> l(mu_);
-      for (const Look &k : looks_)
-        if (k.id == id) bgr = k.bgr;
-    }
+    const cv::Mat bgr = Picture(id);
     if (bgr.empty()) return Reply(fd, "404 Not Found", "text/plain", "Too old to save");
     const char *home = getenv("HOME");
     const std::string dir = std::string(home ? home : ".") + "/gesture-looks";
@@ -209,11 +121,4 @@ class GestureView {
     const bool ok = cv::imwrite(file, bgr);
     Reply(fd, ok ? "200 OK" : "500 Error", "text/plain", ok ? "Saved as " + file : "Couldn't save");
   }
-
-  int server_ = -1;
-  std::mutex mu_;
-  std::condition_variable cv_;
-  std::vector<Look> looks_;
-  long last_id_ = 0;
-  const long run_ = time(nullptr);  // tells open pages that the tool restarted
 };

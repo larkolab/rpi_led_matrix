@@ -112,7 +112,7 @@ APPS = [
              opt("R", "Camera mounted upside down", "select", "1", choices=["1", "0"],
                  labels={"1": "yes", "0": "no"}),
              opt("X", "Swap left/right (eyes look away from you)", "bool", False),
-             opt("m", "Smallest face (pixels, of 320)", "int", 24, min=12, max=200),
+             opt("m", "Smallest face (pixels, of 640)", "int", 24, min=12, max=200),
              opt("r", "Camera fps (lower: sees better in the dark)", "int", 15, min=2, max=30),
              opt("f", "Panel fps", "int", 40, min=10, max=120),
              opt("v", "Verbose log (what the camera sees)", "bool", False),

@@ -32,7 +32,9 @@ These are needed for every program on this panel:
 | `gesture-test.sh`, `gesture-test.cc`, `gesture-view.h` | Shows live what the camera detects, to tune the gestures. For the visual page: `ssh -t -L 8090:127.0.0.1:8090 USER@<pi-address> rainbow-clock/gesture-test.sh -p 8090`, then open <http://localhost:8090> |
 | `get-models.sh` | Downloads the two hand models into `models/` |
 | `snow-clock.service` | systemd unit for the snow clock (`/home/USER/` placeholder, as for the others) |
-| `evil-eyes.cc` | Two glowing demon eyes with slit pupils that sleep, wake up when the Pi camera sees a face (OpenCV Haar cascade), follow it around and squint when it comes close. Needs `libopencv-objdetect-dev opencv-data`. |
+| `evil-eyes.cc` | Two glowing demon eyes with slit pupils that sleep, wake up when the Pi camera sees a face (OpenCV Haar cascade), follow it around and squint when it comes close. Needs `libopencv-objdetect-dev libopencv-imgcodecs-dev opencv-data`. |
+| `eyes-view.sh`, `eyes-view.h` | Runs the eyes with a web page showing what the camera sees and why they react: `ssh -t -L 8090:127.0.0.1:8090 USER@<pi-address> rainbow-clock/eyes-view.sh`, then open <http://localhost:8090> |
+| `view-server.h` | The small web server shared by both viewers (127.0.0.1 only) |
 | `evil-eyes.service` | systemd unit for the eyes (installed, not enabled) |
 | `rainbow-clock.cc` | Simpler clock with a flowing rainbow gradient. |
 | `Makefile` | Builds the four programs against `../rpi-rgb-led-matrix` (and OpenCV for `evil-eyes` and `snow-clock`) |

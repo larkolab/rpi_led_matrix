@@ -143,11 +143,13 @@ Two red eyes with slit pupils, a bloodshot eyeball and a halo, best in a dark ro
 |---|---|
 | Nobody there | Shut; every 15–45 s a crack opens and they slide from side to side |
 | A face appears | Snap wide open with a flare and a shudder, then follow the face |
-| The face comes close | Squint, glow brighter, turn inwards, tremble |
+| The face comes very close (under about 40 cm, strongest at 25 cm) | Squint, glow brighter, turn inwards, tremble |
 | Movement but no face (dark room) | Suspicious half-open stare towards the movement |
 | Everyone left | Search the room for 20 s (`-S`), then close slowly |
 
-Options (`~/rainbow-clock/evil-eyes -h`, or the web page): `-P red|amber|green|violet`, `-S` search seconds, `-X` swap left/right if the eyes look away from you, `-m` smallest face in pixels, `-r` camera fps (lower sees better in the dark), `-D` demo without camera, `-v` log what the camera sees.
+To see what the camera sees and why the eyes react, run this on a laptop, then open <http://localhost:8090>: `ssh -t -L 8090:127.0.0.1:8090 USER@<pi-address> rainbow-clock/eyes-view.sh`
+
+Options (`~/rainbow-clock/evil-eyes -h`, or the web page): `-P red|amber|green|violet`, `-S` search seconds, `-X` swap left/right if the eyes look away from you, `-m` smallest face in pixels (the picture is 640 wide; bigger is faster but sees less far), `-r` camera fps (lower sees better in the dark), `-D` demo without camera, `-v` log what the camera sees.
 
 ## Waterfall: choose the radio
 
